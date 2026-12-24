@@ -4,15 +4,20 @@ import { useAuth } from '../../context/AuthContext';
 import { apiFetch, formatDate, getToken } from '../../lib/api';
 
 export default function LicensesPage() {
-  const { activeApp } = useAuth();
+  const { activeApp, loadApps } = useAuth();
   const [licenses, setLicenses] = useState([]);
   const [subs, setSubs] = useState([]);
+  const [quota, setQuota] = useState(null);
   const [filter, setFilter] = useState('all');
   const [q, setQ] = useState('');
   const [copiedId, setCopiedId] = useState(null);
   const [form, setForm] = useState({ amount: 5, mask: 'ADAM-****-****-****', subscription: 'Professional', level: 2, durationDays: 30, note: '' });
   const [notice, setNotice] = useState('');
   const [err, setErr] = useState('');
+
+  const isReseller = activeApp?.access_role === 'reseller';
+  const canExtend = activeApp?.permissions?.canExtendLicenses ?? true;
+  const canDelete = activeApp?.permissions?.canDeleteLicenses ?? true;
 
   const load = useCallback(async () => {
     if (!activeApp?.id) return;
@@ -21,6 +26,7 @@ export default function LicensesPage() {
       apiFetch(`/api/dashboard/apps/${activeApp.id}/subscriptions`)
     ]);
     setLicenses(licRes.licenses || []);
+    setQuota(licRes.quota || null);
     setSubs(subRes.subscriptions || []);
   }, [activeApp?.id, filter, q]);
 
@@ -37,21 +43,33 @@ export default function LicensesPage() {
         method: 'POST',
         body: { ...form, amount: Number(form.amount), level: Number(form.level), durationDays: Number(form.durationDays) }
       });
+      if (res.quota) setQuota(res.quota);
       setNotice(`Generated ${res.licenses.length} license key(s).`);
       load();
+      loadApps?.().catch(() => {});
     } catch (error) {
       setErr(error.message);
     }
   };
 
   const act = async (id, action) => {
-    await apiFetch(`/api/dashboard/apps/${activeApp.id}/licenses/${id}`, { method: 'PATCH', body: { action, days: 30 } });
-    load();
+    setErr('');
+    try {
+      await apiFetch(`/api/dashboard/apps/${activeApp.id}/licenses/${id}`, { method: 'PATCH', body: { action, days: 30 } });
+      load();
+    } catch (error) {
+      setErr(error.message);
+    }
   };
 
   const remove = async (id) => {
-    await apiFetch(`/api/dashboard/apps/${activeApp.id}/licenses/${id}`, { method: 'DELETE' });
-    load();
+    setErr('');
+    try {
+      await apiFetch(`/api/dashboard/apps/${activeApp.id}/licenses/${id}`, { method: 'DELETE' });
+      load();
+    } catch (error) {
+      setErr(error.message);
+    }
   };
 
   const exportCsv = () => {
@@ -76,14 +94,21 @@ export default function LicensesPage() {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: 12 }}>
         <div>
-          <span className="eyebrow">LICENSES</span>
+          <span className="eyebrow">{isReseller ? 'MY RESELLER LICENSES' : 'LICENSES'}</span>
           <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 30, fontWeight: 500, letterSpacing: '-0.03em', margin: '6px 0 0' }}>
             License Keys
           </h1>
         </div>
-        <button type="button" className="ac-btn ghost small" onClick={exportCsv}>
-          <Download size={14} /> Export CSV
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          {quota && (
+            <span className={`ac-badge ${quota.remaining > 0 ? 'blue' : 'red'}`}>
+              Quota: {quota.used} / {quota.total} used ({quota.remaining} left)
+            </span>
+          )}
+          <button type="button" className="ac-btn ghost small" onClick={exportCsv}>
+            <Download size={14} /> Export CSV
+          </button>
+        </div>
       </div>
 
       {notice && <div className="ac-badge green" style={{ padding: '9px 12px', borderRadius: 8 }}>{notice}</div>}
@@ -98,7 +123,7 @@ export default function LicensesPage() {
         </label>
         <label>
           <span style={{ display: 'block', fontSize: 11, color: '#9aa2b1', marginBottom: 5 }}>Quantity</span>
-          <input className="ac-input" type="number" min={1} max={100} value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} />
+          <input className="ac-input" type="number" min={1} max={quota ? Math.max(1, quota.remaining) : 100} value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} />
         </label>
         <label>
           <span style={{ display: 'block', fontSize: 11, color: '#9aa2b1', marginBottom: 5 }}>Subscription</span>
@@ -124,7 +149,9 @@ export default function LicensesPage() {
           <span style={{ display: 'block', fontSize: 11, color: '#9aa2b1', marginBottom: 5 }}>Note</span>
           <input className="ac-input" placeholder="Optional batch note" value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} />
         </label>
-        <button type="submit" className="ac-btn blue small" style={{ height: 38 }}><Plus size={14} /> Generate</button>
+        <button type="submit" disabled={quota && quota.remaining <= 0} className="ac-btn blue small" style={{ height: 38 }}>
+          <Plus size={14} /> Generate
+        </button>
       </form>
 
       {/* Filter bar */}
@@ -158,7 +185,7 @@ export default function LicensesPage() {
           </thead>
           <tbody>
             {licenses.length === 0 && (
-              <tr><td colSpan={7} style={{ color: '#7d8594' }}>No license keys match your filter.</td></tr>
+              <tr><td colSpan={7} style={{ color: '#7d8594' }}>{isReseller ? 'No keys generated by your account match this filter.' : 'No license keys match your filter.'}</td></tr>
             )}
             {licenses.map((lic) => (
               <tr key={lic.id}>
@@ -181,11 +208,15 @@ export default function LicensesPage() {
                 <td style={{ fontSize: 12.5 }}>{lic.used_by || '—'}</td>
                 <td style={{ fontSize: 12 }}>{lic.used_at ? formatDate(lic.expires_at) : 'On activation'}</td>
                 <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                  <button type="button" className="ac-btn outline-xs" style={{ marginRight: 6 }} onClick={() => act(lic.id, 'extend')}>+30d</button>
-                  <button type="button" className="ac-btn outline-xs" style={{ marginRight: 6 }} onClick={() => act(lic.id, lic.status === 'banned' ? 'unban' : 'ban')}>
+                  {canExtend && (
+                    <button type="button" className="ac-btn outline-xs" style={{ marginRight: 6 }} onClick={() => act(lic.id, 'extend')}>+30d</button>
+                  )}
+                  <button type="button" className="ac-btn outline-xs" style={{ marginRight: canDelete ? 6 : 0 }} onClick={() => act(lic.id, lic.status === 'banned' ? 'unban' : 'ban')}>
                     <Ban size={12} /> {lic.status === 'banned' ? 'Unban' : 'Ban'}
                   </button>
-                  <button type="button" className="ac-btn outline-xs" onClick={() => remove(lic.id)}><Trash2 size={12} /></button>
+                  {canDelete && (
+                    <button type="button" className="ac-btn outline-xs" onClick={() => remove(lic.id)}><Trash2 size={12} /></button>
+                  )}
                 </td>
               </tr>
             ))}

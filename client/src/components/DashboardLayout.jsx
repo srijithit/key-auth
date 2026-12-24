@@ -29,38 +29,38 @@ const NAV_GROUPS = [
   {
     label: 'Workspace',
     items: [
-      { to: '/app/overview', label: 'Overview', icon: LayoutDashboard },
-      { to: '/app/apps', label: 'Applications', icon: AppWindow }
+      { to: '/app/overview', label: 'Overview', icon: LayoutDashboard, roles: ['owner', 'manager', 'reseller'] },
+      { to: '/app/apps', label: 'Applications', icon: AppWindow, roles: ['owner'] }
     ]
   },
   {
     label: 'Access & Licensing',
     items: [
-      { to: '/app/licenses', label: 'Licenses', icon: KeyRound },
-      { to: '/app/users', label: 'Users', icon: Users },
-      { to: '/app/subscriptions', label: 'Subscriptions', icon: Layers },
-      { to: '/app/sessions', label: 'Sessions', icon: Activity },
-      { to: '/app/tokens', label: 'Tokens', icon: CreditCard }
+      { to: '/app/licenses', label: 'Licenses', icon: KeyRound, roles: ['owner', 'manager', 'reseller'] },
+      { to: '/app/users', label: 'Users', icon: Users, roles: ['owner', 'manager', 'reseller'] },
+      { to: '/app/subscriptions', label: 'Subscriptions', icon: Layers, roles: ['owner'] },
+      { to: '/app/sessions', label: 'Sessions', icon: Activity, roles: ['owner', 'manager'] },
+      { to: '/app/tokens', label: 'Tokens', icon: CreditCard, roles: ['owner', 'manager'] }
     ]
   },
   {
     label: 'Toolkit & Rules',
     items: [
-      { to: '/app/variables', label: 'Variables', icon: Variable },
-      { to: '/app/files', label: 'Files', icon: FileArchive },
-      { to: '/app/webhooks', label: 'Webhooks & Bots', icon: Webhook },
-      { to: '/app/rules', label: 'Blacklists & Rules', icon: ShieldBan },
-      { to: '/app/chat', label: 'Chatrooms', icon: MessageSquare },
-      { to: '/app/logs', label: 'Event Logs', icon: ScrollText }
+      { to: '/app/variables', label: 'Variables', icon: Variable, roles: ['owner', 'manager'] },
+      { to: '/app/files', label: 'Files', icon: FileArchive, roles: ['owner', 'manager'] },
+      { to: '/app/webhooks', label: 'Webhooks & Bots', icon: Webhook, roles: ['owner'] },
+      { to: '/app/rules', label: 'Blacklists & Rules', icon: ShieldBan, roles: ['owner', 'manager'] },
+      { to: '/app/chat', label: 'Chatrooms', icon: MessageSquare, roles: ['owner', 'manager'] },
+      { to: '/app/logs', label: 'Event Logs', icon: ScrollText, roles: ['owner', 'manager'] }
     ]
   },
   {
     label: 'Organization',
     items: [
-      { to: '/app/team', label: 'Team', icon: UsersRound },
-      { to: '/app/sandbox', label: 'API Sandbox', icon: Terminal },
-      { to: '/app/settings', label: 'Account & Billing', icon: Settings },
-      { to: '/docs', label: 'Documentation', icon: BookOpen }
+      { to: '/app/team', label: 'Team', icon: UsersRound, roles: ['owner'] },
+      { to: '/app/sandbox', label: 'API Sandbox', icon: Terminal, roles: ['owner', 'manager'] },
+      { to: '/app/settings', label: 'Account', icon: Settings, roles: ['owner', 'manager', 'reseller'] },
+      { to: '/docs', label: 'Documentation', icon: BookOpen, roles: ['owner', 'manager', 'reseller'] }
     ]
   }
 ];
@@ -82,6 +82,19 @@ export default function DashboardLayout() {
     navigate('/app/login', { replace: true });
     return null;
   }
+
+  const effectiveRole = account.is_team_member ? (activeApp?.access_role || account.role) : 'owner';
+  const permissions = activeApp?.permissions || {};
+  const quota = permissions.key_quota !== null && permissions.key_quota !== undefined
+    ? {
+        total: Number(permissions.key_quota),
+        used: Number(permissions.keys_used || 0),
+        remaining: Math.max(0, Number(permissions.key_quota) - Number(permissions.keys_used || 0))
+      }
+    : null;
+
+  const roleBadgeClass = effectiveRole === 'owner' ? 'blue' : effectiveRole === 'manager' ? 'amber' : 'green';
+  const workspaceOwnerId = account.workspace_owner_id || account.owner_id;
 
   const handleLogout = async () => {
     await logout();
@@ -133,7 +146,7 @@ export default function DashboardLayout() {
         {/* App switcher */}
         <div style={{ padding: '14px 14px 8px' }}>
           <label className="mono" style={{ display: 'block', fontSize: 9, letterSpacing: '1.3px', color: '#6f7787', marginBottom: 6 }}>
-            ACTIVE APPLICATION
+            {account.is_team_member ? 'ASSIGNED APPLICATION' : 'ACTIVE APPLICATION'}
           </label>
           <select
             className="ac-input"
@@ -141,51 +154,77 @@ export default function DashboardLayout() {
             value={activeApp?.id || ''}
             onChange={(e) => setActiveAppId(Number(e.target.value))}
           >
-            {apps.length === 0 && <option value="">No applications</option>}
+            {apps.length === 0 && <option value="">No applications assigned</option>}
             {apps.map((a) => (
               <option key={a.id} value={a.id}>
                 {a.name} (v{a.version})
               </option>
             ))}
           </select>
+
+          {quota && (
+            <div style={{ marginTop: 10, padding: '8px 10px', borderRadius: 8, background: '#12151c', border: '1px solid #222834' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 10 }} className="mono">
+                <span style={{ color: '#7d8594' }}>KEY QUOTA</span>
+                <span style={{ color: quota.remaining > 0 ? '#a6d7bb' : '#f08e99' }}>{quota.remaining} left</span>
+              </div>
+              <div style={{ height: 4, borderRadius: 99, background: '#1f2530', marginTop: 6, overflow: 'hidden' }}>
+                <div
+                  style={{
+                    width: `${quota.total > 0 ? Math.min(100, Math.round((quota.used / quota.total) * 100)) : 100}%`,
+                    height: '100%',
+                    background: quota.remaining > 0 ? '#155dfc' : '#e05a67'
+                  }}
+                />
+              </div>
+              <div className="mono" style={{ fontSize: 9.5, color: '#717a8c', marginTop: 4 }}>
+                {quota.used} / {quota.total} used
+              </div>
+            </div>
+          )}
         </div>
 
         <nav style={{ flex: 1, overflowY: 'auto', padding: '8px 12px 18px' }}>
-          {NAV_GROUPS.map((group) => (
-            <div key={group.label} style={{ marginTop: 14 }}>
-              <div className="mono" style={{ fontSize: 9, letterSpacing: '1.4px', color: '#5c6473', textTransform: 'uppercase', padding: '0 10px 6px' }}>
-                {group.label}
+          {NAV_GROUPS.map((group) => {
+            const visibleItems = group.items.filter((item) => item.roles.includes(effectiveRole));
+            if (visibleItems.length === 0) return null;
+            return (
+              <div key={group.label} style={{ marginTop: 14 }}>
+                <div className="mono" style={{ fontSize: 9, letterSpacing: '1.4px', color: '#5c6473', textTransform: 'uppercase', padding: '0 10px 6px' }}>
+                  {group.label}
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  {visibleItems.map((item) => {
+                    const Icon = item.icon;
+                    const label = item.to === '/app/settings' && effectiveRole === 'owner' ? 'Account & Billing' : item.label;
+                    return (
+                      <NavLink
+                        key={item.to}
+                        to={item.to}
+                        onClick={() => setSidebarOpen(false)}
+                        style={({ isActive }) => ({
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 10,
+                          padding: '8px 10px',
+                          borderRadius: 7,
+                          fontSize: 12.8,
+                          fontWeight: isActive ? 600 : 400,
+                          color: isActive ? '#fff' : '#969eab',
+                          background: isActive ? 'rgba(21,93,252,0.16)' : 'transparent',
+                          border: isActive ? '1px solid rgba(21,93,252,0.45)' : '1px solid transparent',
+                          transition: 'all 0.15s ease'
+                        })}
+                      >
+                        <Icon size={15} />
+                        <span>{label}</span>
+                      </NavLink>
+                    );
+                  })}
+                </div>
               </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                {group.items.map((item) => {
-                  const Icon = item.icon;
-                  return (
-                    <NavLink
-                      key={item.to}
-                      to={item.to}
-                      onClick={() => setSidebarOpen(false)}
-                      style={({ isActive }) => ({
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 10,
-                        padding: '8px 10px',
-                        borderRadius: 7,
-                        fontSize: 12.8,
-                        fontWeight: isActive ? 600 : 400,
-                        color: isActive ? '#fff' : '#969eab',
-                        background: isActive ? 'rgba(21,93,252,0.16)' : 'transparent',
-                        border: isActive ? '1px solid rgba(21,93,252,0.45)' : '1px solid transparent',
-                        transition: 'all 0.15s ease'
-                      })}
-                    >
-                      <Icon size={15} />
-                      <span>{item.label}</span>
-                    </NavLink>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </nav>
 
         <div style={{ padding: 14, borderTop: '1px solid #1c2028', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
@@ -193,8 +232,15 @@ export default function DashboardLayout() {
             <div style={{ fontSize: 12.5, fontWeight: 600, color: '#fff', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {account.username}
             </div>
-            <div className="mono" style={{ fontSize: 9.5, color: '#8badff', textTransform: 'uppercase' }}>
-              {account.plan} plan
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 3 }}>
+              <span className={`ac-badge ${roleBadgeClass}`} style={{ fontSize: 9, padding: '1px 6px', textTransform: 'uppercase' }}>
+                {effectiveRole}
+              </span>
+              {effectiveRole === 'owner' && (
+                <span className="mono" style={{ fontSize: 9.5, color: '#7d8594', textTransform: 'uppercase' }}>
+                  {account.plan}
+                </span>
+              )}
             </div>
           </div>
           <button
@@ -237,16 +283,22 @@ export default function DashboardLayout() {
               <Menu size={18} />
             </button>
             <span className="mono" style={{ fontSize: 10.5, color: '#7d8594' }}>
-              OWNER ID: <span style={{ color: '#e5e9f0' }}>{account.owner_id}</span>
+              {account.is_team_member ? 'WORKSPACE: ' : 'OWNER ID: '}
+              <span style={{ color: '#e5e9f0' }}>{workspaceOwnerId}</span>
+            </span>
+            <span className={`ac-badge ${roleBadgeClass}`} style={{ textTransform: 'uppercase', fontSize: 9.5 }}>
+              {effectiveRole}
             </span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <span className="ac-badge green">
               <span className="dot-green" /> API v1.3 Live
             </span>
-          <Link to="/app/sandbox" className="ac-btn outline-xs" style={{ textDecoration: 'none' }}>
-            <Terminal size={12} /> Test API
-          </Link>
+            {effectiveRole !== 'reseller' && (
+              <Link to="/app/sandbox" className="ac-btn outline-xs" style={{ textDecoration: 'none' }}>
+                <Terminal size={12} /> Test API
+              </Link>
+            )}
           </div>
         </header>
 

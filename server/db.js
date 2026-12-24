@@ -64,6 +64,7 @@ const SCHEMA_SQL = `
     plan TEXT NOT NULL DEFAULT 'tester',
     billing_cycle TEXT NOT NULL DEFAULT 'yearly',
     owner_id TEXT NOT NULL UNIQUE,
+    parent_account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   );
@@ -116,6 +117,7 @@ const SCHEMA_SQL = `
     expires_at TIMESTAMPTZ,
     note TEXT NOT NULL DEFAULT '',
     created_by TEXT NOT NULL DEFAULT 'dashboard',
+    created_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE(app_id, key_value)
   );
@@ -271,6 +273,7 @@ const SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS team_members (
     id SERIAL PRIMARY KEY,
     app_id INTEGER NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+    member_account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE,
     email TEXT NOT NULL,
     display_name TEXT NOT NULL,
     role TEXT NOT NULL CHECK(role IN ('manager','reseller')),
@@ -307,6 +310,15 @@ const SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS idx_sessions_app ON sessions(app_id, expires_at);
   CREATE INDEX IF NOT EXISTS idx_logs_app ON logs(app_id, created_at);
   CREATE INDEX IF NOT EXISTS idx_api_requests_app ON api_requests(app_id, created_at);
+
+  -- Safe forward migrations for existing databases
+  ALTER TABLE accounts ADD COLUMN IF NOT EXISTS parent_account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE;
+  ALTER TABLE licenses ADD COLUMN IF NOT EXISTS created_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL;
+  ALTER TABLE team_members ADD COLUMN IF NOT EXISTS member_account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE;
+
+  CREATE INDEX IF NOT EXISTS idx_licenses_creator ON licenses(app_id, created_by_account_id);
+  CREATE INDEX IF NOT EXISTS idx_team_members_account ON team_members(member_account_id);
+  CREATE INDEX IF NOT EXISTS idx_team_members_email_lower ON team_members(LOWER(email));
 `;
 
 export async function ensureSchema() {

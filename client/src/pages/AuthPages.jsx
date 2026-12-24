@@ -26,11 +26,11 @@ export function LoginPage() {
     }
   };
 
-  const loginDemo = async () => {
+  const loginDemo = async (demoEmail, demoPass) => {
     setError('');
     setBusy(true);
     try {
-      await login('demo@adamcorp.dev', 'AdamCorp2026!');
+      await login(demoEmail, demoPass);
       navigate('/app/overview');
     } catch (err) {
       setError(err.message);
@@ -42,12 +42,12 @@ export function LoginPage() {
   return (
     <AuthShell
       title="Welcome back."
-      subtitle="Sign in to your ADAM CORP KEY AUTH developer console."
+      subtitle="Sign in with your Owner, Manager, or Reseller account."
       footer={
         <span>
           New here?{' '}
           <Link to="/app/register" style={{ color: '#8badff', fontWeight: 500 }}>
-            Create an account
+            Create an owner account
           </Link>
         </span>
       }
@@ -68,12 +68,12 @@ export function LoginPage() {
         </button>
       </form>
 
-      <div style={{ marginTop: 18, paddingTop: 18, borderTop: '1px solid #22262e' }}>
+      <div style={{ marginTop: 18, paddingTop: 18, borderTop: '1px solid #22262e', display: 'flex', flexDirection: 'column', gap: 10 }}>
         <button
           type="button"
           className="ac-btn ghost"
           disabled={busy}
-          onClick={loginDemo}
+          onClick={() => loginDemo('demo@adamcorp.dev', 'AdamCorp2026!')}
           style={{ width: '100%', justifyContent: 'space-between' }}
         >
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
@@ -82,8 +82,11 @@ export function LoginPage() {
           </span>
           <ArrowRight size={14} />
         </button>
-        <div className="mono" style={{ fontSize: 10.5, color: '#717a8c', textAlign: 'center', marginTop: 8 }}>
+        <div className="mono" style={{ fontSize: 10.5, color: '#717a8c', textAlign: 'center' }}>
           demo@adamcorp.dev · AdamCorp2026!
+        </div>
+        <div style={{ fontSize: 11.5, color: '#7d8594', textAlign: 'center', lineHeight: 1.5 }}>
+          Managers &amp; Resellers: sign in above using the email and password created by your workspace owner in <strong>Team</strong>.
         </div>
       </div>
     </AuthShell>

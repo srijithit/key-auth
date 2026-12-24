@@ -256,6 +256,7 @@ export function LogsPage() {
   const [logs, setLogs] = useState([]);
   const [level, setLevel] = useState('all');
   const [q, setQ] = useState('');
+  const canClearLogs = activeApp?.permissions?.canClearLogs ?? true;
 
   const load = useCallback(async () => {
     if (!activeApp?.id) return;
@@ -275,7 +276,9 @@ export function LogsPage() {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: 12 }}>
         <Hdr eyebrow="AUDIT TRAIL" title="Event Logs" />
-        <button type="button" className="ac-btn outline-xs" onClick={clearAll}><Trash2 size={12} /> Clear Logs</button>
+        {canClearLogs && (
+          <button type="button" className="ac-btn outline-xs" onClick={clearAll}><Trash2 size={12} /> Clear Logs</button>
+        )}
       </div>
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
         <div style={{ display: 'flex', gap: 6 }}>
@@ -309,65 +312,252 @@ export function LogsPage() {
   );
 }
 
-// ================= TEAM =================
+// ================= TEAM (Real Logins, Roles & Quotas) =================
 export function TeamPage() {
   const { activeApp } = useAuth();
   const [members, setMembers] = useState([]);
-  const [form, setForm] = useState({ display_name: '', email: '', role: 'reseller', key_quota: 100 });
+  const [workspaceAccounts, setWorkspaceAccounts] = useState([]);
+  const [form, setForm] = useState({ display_name: '', email: '', password: '', role: 'reseller', key_quota: 100 });
+  const [editing, setEditing] = useState(null);
+  const [pwReset, setPwReset] = useState({ id: null, password: '' });
+  const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
 
   const load = useCallback(async () => {
     if (!activeApp?.id) return;
     const res = await apiFetch(`/api/dashboard/apps/${activeApp.id}/team`);
     setMembers(res.members || []);
+    setWorkspaceAccounts(res.workspaceAccounts || []);
   }, [activeApp?.id]);
 
-  useEffect(() => { load().catch(() => {}); }, [load]);
+  useEffect(() => { load().catch((e) => setErr(e.message)); }, [load]);
+
+  const emailMatchesExisting = workspaceAccounts.some(
+    (a) => a.email.toLowerCase() === form.email.trim().toLowerCase()
+  );
 
   const invite = async (e) => {
     e.preventDefault();
     setErr('');
+    setMsg('');
     try {
-      await apiFetch(`/api/dashboard/apps/${activeApp.id}/team`, { method: 'POST', body: { ...form, key_quota: Number(form.key_quota) } });
-      setForm({ display_name: '', email: '', role: 'reseller', key_quota: 100 });
+      const res = await apiFetch(`/api/dashboard/apps/${activeApp.id}/team`, {
+        method: 'POST',
+        body: { ...form, key_quota: Number(form.key_quota) }
+      });
+      setMsg(
+        res.createdLogin
+          ? `Created login for ${form.email} and assigned to ${activeApp.name}. Share their credentials securely.`
+          : `Assigned existing team login ${form.email} to ${activeApp.name}.`
+      );
+      setForm({ display_name: '', email: '', password: '', role: 'reseller', key_quota: 100 });
       load();
+    } catch (error) { setErr(error.message); }
+  };
+
+  const saveEdit = async (m) => {
+    setErr('');
+    setMsg('');
+    try {
+      await apiFetch(`/api/dashboard/apps/${activeApp.id}/team/${m.id}`, {
+        method: 'PATCH',
+        body: { role: editing.role, key_quota: Number(editing.key_quota), status: editing.status }
+      });
+      setEditing(null);
+      setMsg(`Updated ${m.email}.`);
+      load();
+    } catch (error) { setErr(error.message); }
+  };
+
+  const toggleSuspend = async (m) => {
+    setErr('');
+    setMsg('');
+    const nextStatus = m.status === 'active' ? 'suspended' : 'active';
+    try {
+      await apiFetch(`/api/dashboard/apps/${activeApp.id}/team/${m.id}`, {
+        method: 'PATCH',
+        body: { status: nextStatus }
+      });
+      setMsg(`${m.email} is now ${nextStatus}.`);
+      load();
+    } catch (error) { setErr(error.message); }
+  };
+
+  const submitResetPw = async (e) => {
+    e.preventDefault();
+    setErr('');
+    setMsg('');
+    try {
+      const res = await apiFetch(`/api/dashboard/apps/${activeApp.id}/team/${pwReset.id}/reset-password`, {
+        method: 'POST',
+        body: { password: pwReset.password }
+      });
+      setPwReset({ id: null, password: '' });
+      setMsg(res.message);
     } catch (error) { setErr(error.message); }
   };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
-      <Hdr eyebrow="TEAM & RESELLERS" title="Team Management" />
-      {err && <div className="ac-badge red" style={{ padding: '9px 12px', borderRadius: 8 }}>{err}</div>}
-      <form onSubmit={invite} className="ac-panel" style={{ padding: 20, display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'end' }}>
-        <label style={{ flex: '1 1 160px' }}><span className="ac-lbl">Display name</span><input className="ac-input" required value={form.display_name} onChange={(e) => setForm({ ...form, display_name: e.target.value })} placeholder="Partner Co" /></label>
-        <label style={{ flex: '1 1 200px' }}><span className="ac-lbl">Email</span><input className="ac-input" type="email" required value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="partner@example.com" /></label>
-        <label style={{ width: 130 }}>
+      <div>
+        <Hdr eyebrow="TEAM & RESELLERS" title="Team Management" />
+        <p style={{ margin: '6px 0 0', fontSize: 13, color: '#8f96a3' }}>
+          Create real <strong>Manager</strong> or <strong>Reseller</strong> logins scoped strictly to <strong>{activeApp?.name}</strong>.
+          Managers manage users, sessions, toolkit, and logs (no secrets/billing/team). Resellers generate keys up to their quota and manage only their own keys &amp; customers.
+        </p>
+      </div>
+
+      {msg && <div className="ac-badge green" style={{ padding: '9px 12px', borderRadius: 8, whiteSpace: 'normal' }}>{msg}</div>}
+      {err && <div className="ac-badge red" style={{ padding: '9px 12px', borderRadius: 8, whiteSpace: 'normal' }}>{err}</div>}
+
+      <form onSubmit={invite} className="ac-panel" style={{ padding: 20, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 12, alignItems: 'end' }}>
+        <label>
+          <span className="ac-lbl">Display name</span>
+          <input className="ac-input" required value={form.display_name} onChange={(e) => setForm({ ...form, display_name: e.target.value })} placeholder="Alex Partner" />
+        </label>
+        <label>
+          <span className="ac-lbl">Login email</span>
+          <input className="ac-input" list="workspace-team-emails" type="email" required value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="partner@example.com" />
+          <datalist id="workspace-team-emails">
+            {workspaceAccounts.map((a) => (
+              <option key={a.id} value={a.email}>{a.username} ({a.role})</option>
+            ))}
+          </datalist>
+        </label>
+        <label>
+          <span className="ac-lbl">{emailMatchesExisting ? 'Existing login (optional)' : 'Initial password (min 8)'}</span>
+          <input
+            className="ac-input"
+            type="password"
+            minLength={emailMatchesExisting ? 0 : 8}
+            required={!emailMatchesExisting}
+            disabled={emailMatchesExisting}
+            value={emailMatchesExisting ? '' : form.password}
+            onChange={(e) => setForm({ ...form, password: e.target.value })}
+            placeholder={emailMatchesExisting ? 'Reuses existing password' : 'Set login password'}
+          />
+        </label>
+        <label>
           <span className="ac-lbl">Role</span>
           <select className="ac-input" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
             <option value="reseller">Reseller</option>
             <option value="manager">Manager</option>
           </select>
         </label>
-        <label style={{ width: 100 }}><span className="ac-lbl">Key Quota</span><input className="ac-input" type="number" min={0} value={form.key_quota} onChange={(e) => setForm({ ...form, key_quota: e.target.value })} /></label>
-        <button type="submit" className="ac-btn blue small"><Plus size={14} /> Invite Member</button>
+        <label>
+          <span className="ac-lbl">Key Quota</span>
+          <input className="ac-input" type="number" min={0} value={form.key_quota} onChange={(e) => setForm({ ...form, key_quota: e.target.value })} />
+        </label>
+        <button type="submit" className="ac-btn blue small" style={{ height: 38 }}><Plus size={14} /> Add Member</button>
       </form>
+
+      {/* Inline password reset bar */}
+      {pwReset.id && (
+        <form onSubmit={submitResetPw} className="ac-panel" style={{ padding: 16, display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', borderColor: 'rgba(21,93,252,0.45)' }}>
+          <span style={{ fontSize: 12.5, color: '#cbd5e1' }}>Set new login password:</span>
+          <input className="ac-input" style={{ maxWidth: 260 }} type="password" required minLength={8} placeholder="New password (min 8 chars)" value={pwReset.password} onChange={(e) => setPwReset({ ...pwReset, password: e.target.value })} />
+          <button type="submit" className="ac-btn blue small">Save Password</button>
+          <button type="button" className="ac-btn ghost small" onClick={() => setPwReset({ id: null, password: '' })}>Cancel</button>
+        </form>
+      )}
+
       <div className="ac-panel ac-table-wrap">
         <table className="ac-table">
-          <thead><tr><th>Member</th><th>Role</th><th>Key Quota</th><th>Status</th><th style={{ textAlign: 'right' }}>Action</th></tr></thead>
+          <thead>
+            <tr>
+              <th>Member</th>
+              <th>Role</th>
+              <th>Key Quota</th>
+              <th>Status</th>
+              <th style={{ textAlign: 'right' }}>Actions</th>
+            </tr>
+          </thead>
           <tbody>
-            {members.map((m) => (
-              <tr key={m.id}>
-                <td><div style={{ fontWeight: 600, color: '#fff' }}>{m.display_name}</div><div style={{ fontSize: 11.5, color: '#788296' }}>{m.email}</div></td>
-                <td><span className={`ac-badge ${m.role === 'manager' ? 'blue' : 'green'}`}>{m.role}</span></td>
-                <td className="mono">{m.keys_used} / {m.key_quota}</td>
-                <td><span className="ac-badge muted">{m.status}</span></td>
-                <td style={{ textAlign: 'right' }}>
-                  <button type="button" className="ac-btn outline-xs" onClick={async () => { await apiFetch(`/api/dashboard/apps/${activeApp.id}/team/${m.id}`, { method: 'DELETE' }); load(); }}><Trash2 size={12} /></button>
-                </td>
-              </tr>
-            ))}
+            {members.length === 0 && (
+              <tr><td colSpan={5} style={{ color: '#7d8594' }}>No team members assigned to this app yet.</td></tr>
+            )}
+            {members.map((m) => {
+              const isEditing = editing?.id === m.id;
+              return (
+                <tr key={m.id}>
+                  <td>
+                    <div style={{ fontWeight: 600, color: '#fff' }}>{m.display_name}</div>
+                    <div className="mono" style={{ fontSize: 11, color: '#788296' }}>
+                      {m.email}{m.login_username ? ` · @${m.login_username}` : ''}
+                    </div>
+                  </td>
+                  <td>
+                    {isEditing ? (
+                      <select className="ac-input" style={{ width: 120, padding: '5px 8px' }} value={editing.role} onChange={(e) => setEditing({ ...editing, role: e.target.value })}>
+                        <option value="reseller">reseller</option>
+                        <option value="manager">manager</option>
+                      </select>
+                    ) : (
+                      <span className={`ac-badge ${m.role === 'manager' ? 'amber' : 'green'}`}>{m.role}</span>
+                    )}
+                  </td>
+                  <td className="mono">
+                    {isEditing ? (
+                      <input className="ac-input" type="number" min={0} style={{ width: 92, padding: '5px 8px' }} value={editing.key_quota} onChange={(e) => setEditing({ ...editing, key_quota: e.target.value })} />
+                    ) : (
+                      `${m.keys_used} / ${m.key_quota}`
+                    )}
+                  </td>
+                  <td>
+                    <span className={`ac-badge ${m.status === 'active' ? 'green' : 'red'}`}>{m.status}</span>
+                  </td>
+                  <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                    {isEditing ? (
+                      <>
+                        <button type="button" className="ac-btn blue small" style={{ padding: '4px 10px', marginRight: 6 }} onClick={() => saveEdit(m)}>Save</button>
+                        <button type="button" className="ac-btn outline-xs" onClick={() => setEditing(null)}>Cancel</button>
+                      </>
+                    ) : (
+                      <>
+                        <button type="button" className="ac-btn outline-xs" style={{ marginRight: 6 }} onClick={() => setEditing({ id: m.id, role: m.role, key_quota: m.key_quota, status: m.status })}>
+                          Edit
+                        </button>
+                        <button type="button" className="ac-btn outline-xs" style={{ marginRight: 6 }} onClick={() => setPwReset({ id: m.id, password: '' })}>
+                          Reset PW
+                        </button>
+                        <button type="button" className="ac-btn outline-xs" style={{ marginRight: 6 }} onClick={() => toggleSuspend(m)}>
+                          {m.status === 'active' ? 'Suspend' : 'Activate'}
+                        </button>
+                        <button
+                          type="button"
+                          className="ac-btn outline-xs"
+                          onClick={async () => {
+                            if (!window.confirm(`Remove ${m.email} from ${activeApp.name}?`)) return;
+                            await apiFetch(`/api/dashboard/apps/${activeApp.id}/team/${m.id}`, { method: 'DELETE' });
+                            load();
+                          }}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
+      </div>
+
+      {/* Role matrix legend */}
+      <div className="ac-panel" style={{ padding: 20, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 16 }}>
+        <div>
+          <span className="ac-badge blue" style={{ marginBottom: 8 }}>OWNER</span>
+          <div style={{ fontSize: 12.5, color: '#9aa2b1' }}>Full access: create/delete apps, rotate secrets, Seller API, webhooks, subscriptions, billing, clear logs, and manage team logins.</div>
+        </div>
+        <div>
+          <span className="ac-badge amber" style={{ marginBottom: 8 }}>MANAGER</span>
+          <div style={{ fontSize: 12.5, color: '#9aa2b1' }}>Assigned apps only: generate keys (quota enforced), manage users, sessions, tokens, variables, files, rules, chatrooms, read logs, and use sandbox.</div>
+        </div>
+        <div>
+          <span className="ac-badge green" style={{ marginBottom: 8 }}>RESELLER</span>
+          <div style={{ fontSize: 12.5, color: '#9aa2b1' }}>Assigned apps only: generate/export/ban only their own keys within quota, and view/reset HWID for users tied to their keys.</div>
+        </div>
       </div>
       <style>{`.ac-lbl{display:block;font-size:11px;color:#9aa2b1;margin-bottom:5px}`}</style>
     </div>

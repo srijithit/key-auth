@@ -21,7 +21,8 @@ npm run dev
 
 - Web UI: `http://localhost:5174`
 - Express API: `http://localhost:4100`
-- Seeded demo account: `demo@adamcorp.dev` / `AdamCorp2026!`
+- Seeded owner demo account: `demo@adamcorp.dev` / `AdamCorp2026!`
+- Create **Manager** and **Reseller** team logins (with per-app assignments and key quotas) from **Dashboard → Team**.
 
 ## Deploy to Vercel
 

@@ -1,9 +1,9 @@
 import express from 'express';
 import bcrypt from 'bcryptjs';
-import { query, queryOne } from '../db.js';
+import { query, queryAll, queryOne } from '../db.js';
 import { CONFIG } from '../config.js';
 import { randomOwnerId, randomSecret, randomToken } from '../cryptoUtils.js';
-import { createRateLimiter, requireAuth, signAccountToken } from '../auth.js';
+import { createRateLimiter, requireAuth, requireOwnerAccount, signAccountToken } from '../auth.js';
 
 const router = express.Router();
 const authLimiter = createRateLimiter({ windowMs: 60_000, max: 25, message: 'Too many authentication attempts. Please wait a minute.' });
@@ -36,11 +36,14 @@ router.post('/register', authLimiter, async (req, res, next) => {
     }
 
     const account = await queryOne(
-      `INSERT INTO accounts (email, username, password_hash, role, plan, billing_cycle, owner_id)
-       VALUES ($1, $2, $3, 'owner', 'tester', 'yearly', $4)
-       RETURNING id, email, username, role, plan, billing_cycle, owner_id, created_at`,
+      `INSERT INTO accounts (email, username, password_hash, role, plan, billing_cycle, owner_id, parent_account_id)
+       VALUES ($1, $2, $3, 'owner', 'tester', 'yearly', $4, NULL)
+       RETURNING id, email, username, role, plan, billing_cycle, owner_id, parent_account_id, created_at`,
       [email, username, passwordHash, ownerId]
     );
+    account.workspace_owner_id = account.owner_id;
+    account.workspace_plan = account.plan;
+    account.is_team_member = false;
 
     const starterApp = await queryOne(
       `INSERT INTO applications (account_id, name, owner_id, secret, seller_key, version, hwid_lock)
@@ -75,9 +78,34 @@ router.post('/login', authLimiter, async (req, res, next) => {
       return res.status(400).json({ error: 'Email and password are required.' });
     }
 
-    const record = await queryOne('SELECT * FROM accounts WHERE LOWER(email) = $1', [email]);
+    const record = await queryOne(
+      `SELECT a.*, COALESCE(p.owner_id, a.owner_id) AS workspace_owner_id,
+              COALESCE(p.plan, a.plan) AS workspace_plan
+       FROM accounts a
+       LEFT JOIN accounts p ON p.id = a.parent_account_id
+       WHERE LOWER(a.email) = $1`,
+      [email]
+    );
     if (!record || !bcrypt.compareSync(password, record.password_hash)) {
       return res.status(401).json({ error: 'Invalid email or password.' });
+    }
+
+    // Check suspended status for team members
+    if (record.parent_account_id) {
+      const memberships = await queryAll(
+        'SELECT status FROM team_members WHERE member_account_id = $1',
+        [record.id]
+      );
+      if (memberships.length > 0 && !memberships.some((m) => m.status === 'active')) {
+        return res.status(403).json({
+          error: 'Your team account is suspended on all assigned applications. Contact the workspace owner.'
+        });
+      }
+      if (memberships.length === 0) {
+        return res.status(403).json({
+          error: 'No applications are currently assigned to your team account.'
+        });
+      }
     }
 
     const account = {
@@ -88,13 +116,17 @@ router.post('/login', authLimiter, async (req, res, next) => {
       plan: record.plan,
       billing_cycle: record.billing_cycle,
       owner_id: record.owner_id,
+      parent_account_id: record.parent_account_id,
+      workspace_owner_id: record.workspace_owner_id,
+      workspace_plan: record.workspace_plan,
+      is_team_member: Boolean(record.parent_account_id),
       created_at: record.created_at
     };
     const token = signAccountToken(account);
     return res.json({
       token,
       account,
-      planLimits: CONFIG.PLAN_LIMITS[account.plan] || CONFIG.PLAN_LIMITS.tester
+      planLimits: CONFIG.PLAN_LIMITS[account.workspace_plan] || CONFIG.PLAN_LIMITS.tester
     });
   } catch (err) {
     return next(err);
@@ -104,8 +136,8 @@ router.post('/login', authLimiter, async (req, res, next) => {
 router.get('/me', requireAuth, (req, res) => {
   return res.json({
     account: req.account,
-    planLimits: CONFIG.PLAN_LIMITS[req.account.plan] || CONFIG.PLAN_LIMITS.tester,
-    plans: CONFIG.PLAN_LIMITS
+    planLimits: CONFIG.PLAN_LIMITS[req.account.workspace_plan || req.account.plan] || CONFIG.PLAN_LIMITS.tester,
+    plans: req.account.is_team_member ? null : CONFIG.PLAN_LIMITS
   });
 });
 
@@ -117,9 +149,12 @@ router.patch('/profile', requireAuth, async (req, res, next) => {
     }
     const updated = await queryOne(
       `UPDATE accounts SET username = $1, updated_at = NOW() WHERE id = $2
-       RETURNING id, email, username, role, plan, billing_cycle, owner_id, created_at`,
+       RETURNING id, email, username, role, plan, billing_cycle, owner_id, parent_account_id, created_at`,
       [username, req.account.id]
     );
+    updated.workspace_owner_id = req.account.workspace_owner_id;
+    updated.workspace_plan = req.account.workspace_plan;
+    updated.is_team_member = req.account.is_team_member;
     return res.json({ account: updated });
   } catch (err) {
     return next(err);
@@ -145,7 +180,7 @@ router.post('/password', requireAuth, async (req, res, next) => {
   }
 });
 
-router.patch('/plan', requireAuth, async (req, res, next) => {
+router.patch('/plan', requireAuth, requireOwnerAccount, async (req, res, next) => {
   try {
     const plan = String(req.body?.plan || '').toLowerCase();
     const billingCycle = String(req.body?.billingCycle || 'yearly').toLowerCase() === 'monthly' ? 'monthly' : 'yearly';
@@ -154,9 +189,12 @@ router.patch('/plan', requireAuth, async (req, res, next) => {
     }
     const updated = await queryOne(
       `UPDATE accounts SET plan = $1, billing_cycle = $2, updated_at = NOW() WHERE id = $3
-       RETURNING id, email, username, role, plan, billing_cycle, owner_id, created_at`,
+       RETURNING id, email, username, role, plan, billing_cycle, owner_id, parent_account_id, created_at`,
       [plan, billingCycle, req.account.id]
     );
+    updated.workspace_owner_id = updated.owner_id;
+    updated.workspace_plan = updated.plan;
+    updated.is_team_member = false;
     return res.json({
       account: updated,
       planLimits: CONFIG.PLAN_LIMITS[plan],
