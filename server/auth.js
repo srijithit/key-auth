@@ -4,9 +4,17 @@ import { queryOne } from './db.js';
 
 export function signAccountToken(account) {
   return jwt.sign(
-    { sub: account.id, email: account.email, role: account.role },
+    { sub: account.id, email: account.email, role: account.role, purpose: 'auth' },
     getJwtSecret(),
     { expiresIn: CONFIG.JWT_EXPIRES_IN }
+  );
+}
+
+export function signChallengeToken(account) {
+  return jwt.sign(
+    { sub: account.id, purpose: '2fa' },
+    getJwtSecret(),
+    { expiresIn: '10m' }
   );
 }
 
@@ -21,12 +29,18 @@ export async function requireAuth(req, res, next) {
   }
   try {
     const payload = jwt.verify(token, getJwtSecret());
+    if (payload.purpose === '2fa') {
+      return res.status(401).json({ error: 'Two-factor verification required' });
+    }
     const account = await queryOne(
-      'SELECT id, email, username, role, plan, billing_cycle, owner_id, created_at FROM accounts WHERE id = $1',
+      'SELECT id, email, username, full_name, avatar_url, role, plan, billing_cycle, owner_id, totp_enabled, disabled, parent_account_id, created_at FROM accounts WHERE id = $1',
       [payload.sub]
     );
     if (!account) {
       return res.status(401).json({ error: 'Account no longer exists' });
+    }
+    if (account.disabled) {
+      return res.status(403).json({ error: 'This account has been disabled.' });
     }
     req.account = account;
     return next();
@@ -41,10 +55,20 @@ export async function requireOwnedApp(req, res, next) {
     return res.status(400).json({ error: 'Valid application ID is required' });
   }
   try {
-    const app = await queryOne(
-      'SELECT * FROM applications WHERE id = $1 AND account_id = $2',
-      [appId, req.account.id]
-    );
+    let app = null;
+    if (req.account.role === 'client') {
+      app = await queryOne(
+        `SELECT a.* FROM applications a
+         JOIN client_app_access c ON c.app_id = a.id
+         WHERE a.id = $1 AND c.account_id = $2`,
+        [appId, req.account.id]
+      );
+    } else {
+      app = await queryOne(
+        'SELECT * FROM applications WHERE id = $1 AND account_id = $2',
+        [appId, req.account.id]
+      );
+    }
     if (!app) {
       return res.status(404).json({ error: 'Application not found' });
     }

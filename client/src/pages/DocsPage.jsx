@@ -1,8 +1,7 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Check, Copy, Terminal } from 'lucide-react';
-import { SiteHeader } from '../components/landing/HeroSection';
-import { SiteFooter } from '../components/landing/VoicesPricingFaq';
+import { ArrowLeft, Check, Copy, Terminal } from 'lucide-react';
+import { AdamAuthMark } from '../components/BrandMark';
 import { useAuth } from '../context/AuthContext';
 
 export default function DocsPage() {
@@ -111,8 +110,31 @@ echo curl_exec($ch);`,
 
   return (
     <div style={{ minHeight: '100vh', background: 'var(--bg)' }}>
-      <SiteHeader />
-      <main className="ac-wrap" style={{ paddingTop: 64, paddingBottom: 96 }}>
+      <header
+        style={{
+          height: 64,
+          borderBottom: '1px solid #1d2129',
+          background: 'rgba(9,10,12,0.9)',
+          backdropFilter: 'blur(12px)',
+          position: 'sticky',
+          top: 0,
+          zIndex: 20
+        }}
+      >
+        <div
+          className="ac-wrap"
+          style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}
+        >
+          <Link to="/" style={{ display: 'inline-flex', alignItems: 'center', gap: 10, color: '#fff', fontWeight: 700, fontFamily: 'var(--font-display)', fontSize: 15 }}>
+            <AdamAuthMark size={24} />
+            <span>ADAM Auth</span>
+          </Link>
+          <Link to="/app/overview" className="ac-btn outline-xs" style={{ textDecoration: 'none' }}>
+            <ArrowLeft size={13} /> Dashboard
+          </Link>
+        </div>
+      </header>
+      <main className="ac-wrap" style={{ paddingTop: 56, paddingBottom: 96 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: 20, marginBottom: 40 }}>
           <div>
             <span className="eyebrow">DOCUMENTATION · API v1.3</span>
@@ -184,7 +206,6 @@ GET /api/seller/?sellerkey=YOUR_KEY&type=fetchallusers`}
           </pre>
         </div>
       </main>
-      <SiteFooter />
     </div>
   );
 }

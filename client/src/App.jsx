@@ -1,7 +1,6 @@
 import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { AuthProvider } from './context/AuthContext';
-import LandingPage from './pages/LandingPage';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import { LoginPage, RegisterPage } from './pages/AuthPages';
 import DashboardLayout from './components/DashboardLayout';
 import OverviewPage from './pages/dashboard/OverviewPage';
@@ -12,45 +11,52 @@ import SessionsPage from './pages/dashboard/SessionsPage';
 import { FilesPage, SubscriptionsPage, TokensPage, VariablesPage } from './pages/dashboard/ToolkitPages';
 import { ChatPage, LogsPage, RulesPage, TeamPage, WebhooksPage } from './pages/dashboard/OpsPages';
 import SandboxPage from './pages/dashboard/SandboxPage';
+import ApiSettingsPage from './pages/dashboard/ApiSettingsPage';
+import ClientsPage from './pages/dashboard/ClientsPage';
 import SettingsPage from './pages/dashboard/SettingsPage';
 import DocsPage from './pages/DocsPage';
-import { BlogArticlePage, BlogListPage } from './pages/BlogPages';
-import { GdprPage, PrivacyPage, TermsPage } from './pages/LegalPages';
+
+function OwnerOnly({ children }) {
+  const { account, loading } = useAuth();
+  if (loading) return null;
+  if (account?.role === 'client') {
+    return <Navigate to="/app/overview" replace />;
+  }
+  return children;
+}
 
 export default function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
         <Routes>
-          <Route path="/" element={<LandingPage />} />
-          <Route path="/docs" element={<DocsPage />} />
-          <Route path="/blog" element={<BlogListPage />} />
-          <Route path="/blog/:slug" element={<BlogArticlePage />} />
-          <Route path="/terms" element={<TermsPage />} />
-          <Route path="/privacy" element={<PrivacyPage />} />
-          <Route path="/gdpr" element={<GdprPage />} />
-
-          <Route path="/app/login" element={<LoginPage />} />
+          <Route path="/" element={<LoginPage />} />
+          <Route path="/app/login" element={<Navigate to="/" replace />} />
           <Route path="/app/register" element={<RegisterPage />} />
+          <Route path="/docs" element={<DocsPage />} />
 
           <Route path="/app" element={<DashboardLayout />}>
             <Route index element={<Navigate to="/app/overview" replace />} />
             <Route path="overview" element={<OverviewPage />} />
-            <Route path="apps" element={<AppsPage />} />
             <Route path="licenses" element={<LicensesPage />} />
             <Route path="users" element={<UsersPage />} />
-            <Route path="subscriptions" element={<SubscriptionsPage />} />
-            <Route path="sessions" element={<SessionsPage />} />
-            <Route path="tokens" element={<TokensPage />} />
-            <Route path="variables" element={<VariablesPage />} />
-            <Route path="files" element={<FilesPage />} />
-            <Route path="webhooks" element={<WebhooksPage />} />
-            <Route path="rules" element={<RulesPage />} />
-            <Route path="chat" element={<ChatPage />} />
             <Route path="logs" element={<LogsPage />} />
-            <Route path="team" element={<TeamPage />} />
-            <Route path="sandbox" element={<SandboxPage />} />
+            <Route path="api-settings" element={<ApiSettingsPage />} />
             <Route path="settings" element={<SettingsPage />} />
+
+            {/* Owner / Admin only categories */}
+            <Route path="apps" element={<OwnerOnly><AppsPage /></OwnerOnly>} />
+            <Route path="clients" element={<OwnerOnly><ClientsPage /></OwnerOnly>} />
+            <Route path="subscriptions" element={<OwnerOnly><SubscriptionsPage /></OwnerOnly>} />
+            <Route path="sessions" element={<OwnerOnly><SessionsPage /></OwnerOnly>} />
+            <Route path="tokens" element={<OwnerOnly><TokensPage /></OwnerOnly>} />
+            <Route path="variables" element={<OwnerOnly><VariablesPage /></OwnerOnly>} />
+            <Route path="files" element={<OwnerOnly><FilesPage /></OwnerOnly>} />
+            <Route path="webhooks" element={<OwnerOnly><WebhooksPage /></OwnerOnly>} />
+            <Route path="rules" element={<OwnerOnly><RulesPage /></OwnerOnly>} />
+            <Route path="chat" element={<OwnerOnly><ChatPage /></OwnerOnly>} />
+            <Route path="team" element={<OwnerOnly><TeamPage /></OwnerOnly>} />
+            <Route path="sandbox" element={<OwnerOnly><SandboxPage /></OwnerOnly>} />
           </Route>
 
           <Route path="*" element={<Navigate to="/" replace />} />

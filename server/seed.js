@@ -146,13 +146,13 @@ export async function seedDatabase() {
   if ((accCountRow?.c || 0) > 0) return;
 
   const ownerId = 'ADAM9X4K2P';
-  const passwordHash = bcrypt.hashSync('AdamCorp2026!', 10);
+  const passwordHash = bcrypt.hashSync('AdamCorp@1290', 10);
   const accRow = await queryOne(
     `INSERT INTO accounts (email, username, password_hash, role, plan, billing_cycle, owner_id)
      VALUES ($1, $2, $3, 'owner', 'developer', 'yearly', $4)
      ON CONFLICT DO NOTHING
      RETURNING id`,
-    ['demo@adamcorp.dev', 'adam.admin', passwordHash, ownerId]
+    ['admin@adamcorp.dev', 'admin', passwordHash, ownerId]
   );
   if (!accRow) return; // Concurrent seed won race
   const accountId = accRow.id;
@@ -203,11 +203,11 @@ export async function seedDatabase() {
 
   // Sample licenses
   const licRows = [
-    ['ADAM-PRO9-8F2A-4K7L', 'Professional', 2, 30 * 86400, 'used', 'alex.dev', addDaysIso(-6), addDaysIso(24), 'Launch promo batch', 'adam.admin'],
-    ['ADAM-ENT1-X99M-2Q8P', 'Enterprise', 3, 365 * 86400, 'used', 'marcus.ops', addDaysIso(-185), addDaysIso(180), 'Annual enterprise seat', 'adam.admin'],
-    ['ADAM-DEMO-2026-KEY1', 'Professional', 2, 30 * 86400, 'unused', null, null, null, 'Ready-to-test demo key', 'adam.admin'],
-    ['ADAM-LIFE-77AA-99ZZ', 'Enterprise', 3, 0, 'unused', null, null, null, 'Lifetime VIP license', 'adam.admin'],
-    ['ADAM-EXPD-1122-3344', 'default', 1, 7 * 86400, 'expired', 'old.user', addDaysIso(-20), addDaysIso(-13), 'Trial expired', 'adam.admin']
+    ['ADAM-PRO9-8F2A-4K7L', 'Professional', 2, 30 * 86400, 'used', 'alex.dev', addDaysIso(-6), addDaysIso(24), 'Launch promo batch', 'admin'],
+    ['ADAM-ENT1-X99M-2Q8P', 'Enterprise', 3, 365 * 86400, 'used', 'marcus.ops', addDaysIso(-185), addDaysIso(180), 'Annual enterprise seat', 'admin'],
+    ['ADAM-DEMO-2026-KEY1', 'Professional', 2, 30 * 86400, 'unused', null, null, null, 'Ready-to-test demo key', 'admin'],
+    ['ADAM-LIFE-77AA-99ZZ', 'Enterprise', 3, 0, 'unused', null, null, null, 'Lifetime VIP license', 'admin'],
+    ['ADAM-EXPD-1122-3344', 'default', 1, 7 * 86400, 'expired', 'old.user', addDaysIso(-20), addDaysIso(-13), 'Trial expired', 'admin']
   ];
   for (let i = 0; i < 4; i++) {
     licRows.push([generateMaskedKey('ADAM-****-****-****'), i % 2 === 0 ? 'Professional' : 'default', i % 2 === 0 ? 2 : 1, 30 * 86400, 'unused', null, null, null, 'Q4 reseller batch', 'reseller@adamcorp.dev']);
@@ -285,8 +285,8 @@ export async function seedDatabase() {
   await query('INSERT INTO chatrooms (app_id, name, delay_seconds) VALUES ($1, $2, 3)', [appId, 'general']);
   await query('INSERT INTO chatrooms (app_id, name, delay_seconds) VALUES ($1, $2, 10)', [appId, 'announcements']);
   await query('INSERT INTO chat_messages (app_id, channel, author, message, is_admin, created_at) VALUES ($1, $2, $3, $4, $5, $6)', [appId, 'general', 'alex.dev', 'Anyone online? Just switched over to AdamGuard v1.0.', 0, addDaysIso(-0.08)]);
-  await query('INSERT INTO chat_messages (app_id, channel, author, message, is_admin, created_at) VALUES ($1, $2, $3, $4, $5, $6)', [appId, 'general', 'adam.admin', 'Right here. API latency is holding steady under 24ms.', 1, addDaysIso(-0.07)]);
-  await query('INSERT INTO chat_messages (app_id, channel, author, message, is_admin, created_at) VALUES ($1, $2, $3, $4, $5, $6)', [appId, 'announcements', 'adam.admin', 'Scheduled key rotation window completed with zero downtime.', 1, addDaysIso(-0.5)]);
+  await query('INSERT INTO chat_messages (app_id, channel, author, message, is_admin, created_at) VALUES ($1, $2, $3, $4, $5, $6)', [appId, 'general', 'admin', 'Right here. API latency is holding steady under 24ms.', 1, addDaysIso(-0.07)]);
+  await query('INSERT INTO chat_messages (app_id, channel, author, message, is_admin, created_at) VALUES ($1, $2, $3, $4, $5, $6)', [appId, 'announcements', 'admin', 'Scheduled key rotation window completed with zero downtime.', 1, addDaysIso(-0.5)]);
 
   // Team
   await query('INSERT INTO team_members (app_id, email, display_name, role, key_quota, keys_used, status) VALUES ($1, $2, $3, $4, $5, $6, $7)', [appId, 'ops@adamcorp.dev', 'Priya Nair', 'manager', 500, 42, 'active']);

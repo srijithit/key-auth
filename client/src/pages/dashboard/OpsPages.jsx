@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Plus, Send, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, Download, Plus, Search, Send, Trash2 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { PageBreadcrumb } from '../../components/DashboardLayout';
 import { apiFetch, formatDateTime } from '../../lib/api';
 
 // ================= WEBHOOKS =================
@@ -256,11 +257,20 @@ export function LogsPage() {
   const [logs, setLogs] = useState([]);
   const [level, setLevel] = useState('all');
   const [q, setQ] = useState('');
+  const [openId, setOpenId] = useState(null);
 
   const load = useCallback(async () => {
     if (!activeApp?.id) return;
-    const res = await apiFetch(`/api/dashboard/apps/${activeApp.id}/logs?level=${level}&q=${encodeURIComponent(q)}`);
-    setLogs(res.logs || []);
+    const apiLevel = level === 'warning' ? 'warn' : level === 'panel' || level === 'client' ? 'all' : level;
+    const res = await apiFetch(`/api/dashboard/apps/${activeApp.id}/logs?level=${apiLevel}&q=${encodeURIComponent(q)}`);
+    const raw = res.logs || [];
+    const filtered =
+      level === 'panel'
+        ? raw.filter((l) => String(l.event || '').includes('app') || String(l.event || '').includes('license') || String(l.event || '').includes('admin'))
+        : level === 'client'
+          ? raw.filter((l) => !String(l.event || '').includes('app.created'))
+          : raw;
+    setLogs(filtered);
   }, [activeApp?.id, level, q]);
 
   useEffect(() => { load().catch(() => {}); }, [load]);
@@ -271,40 +281,118 @@ export function LogsPage() {
     load();
   };
 
+  const exportLogs = () => {
+    const blob = new Blob([JSON.stringify(logs, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `logs-${(activeApp?.name || 'app').toLowerCase().replace(/\s+/g, '-')}.json`;
+    a.click();
+  };
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: 12 }}>
-        <Hdr eyebrow="AUDIT TRAIL" title="Event Logs" />
-        <button type="button" className="ac-btn outline-xs" onClick={clearAll}><Trash2 size={12} /> Clear Logs</button>
-      </div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-        <div style={{ display: 'flex', gap: 6 }}>
-          {['all', 'info', 'warn', 'security', 'error'].map((lv) => (
-            <button key={lv} type="button" className={`ac-btn small ${level === lv ? 'blue' : 'ghost'}`} style={{ textTransform: 'capitalize', padding: '6px 12px' }} onClick={() => setLevel(lv)}>
-              {lv}
-            </button>
-          ))}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <div>
+        <PageBreadcrumb appName={activeApp?.name} />
+        <div className="xa-page-head">
+          <div>
+            <h1 className="xa-h1">Logs</h1>
+            <p className="xa-sub">Application audit trail — inspect client events and panel actions.</p>
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" className="xa-tbtn" onClick={exportLogs}><Download size={14} /> Export</button>
+            <button type="button" className="xa-tbtn xa-tbtn--danger" onClick={clearAll}><Trash2 size={14} /> Clear</button>
+          </div>
         </div>
-        <input className="ac-input" style={{ width: 250 }} placeholder="Filter logs…" value={q} onChange={(e) => setQ(e.target.value)} />
       </div>
-      <div className="ac-panel ac-table-wrap">
-        <table className="ac-table">
-          <thead><tr><th>Level</th><th>Event</th><th>User</th><th>IP</th><th>Message</th><th>Time</th></tr></thead>
-          <tbody>
-            {logs.length === 0 && <tr><td colSpan={6} style={{ color: '#7d8594' }}>No logs found.</td></tr>}
-            {logs.map((l) => (
-              <tr key={l.id}>
-                <td><span className={`ac-badge ${l.level === 'security' || l.level === 'error' ? 'red' : l.level === 'warn' ? 'amber' : 'blue'}`}>{l.level}</span></td>
-                <td className="mono" style={{ fontSize: 11.5 }}>{l.event}</td>
-                <td>{l.username || '—'}</td>
-                <td className="mono" style={{ fontSize: 11.5 }}>{l.ip || '—'}</td>
-                <td>{l.message}</td>
-                <td style={{ fontSize: 11.5, whiteSpace: 'nowrap' }}>{formatDateTime(l.created_at)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+
+      <section className="xa-card" style={{ overflow: 'hidden' }}>
+        <div style={{ padding: '16px 18px', borderBottom: '1px solid rgba(255,255,255,0.06)', display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ position: 'relative' }}>
+            <Search size={14} color="#71717a" style={{ position: 'absolute', left: 12, top: 12 }} />
+            <input
+              className="xa-input"
+              style={{ paddingLeft: 36 }}
+              placeholder="Search events, actors, devices..."
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+            />
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+            <div className="xa-pill-row">
+              {['all', 'panel', 'client', 'info', 'warning', 'error'].map((lv) => (
+                <button
+                  key={lv}
+                  type="button"
+                  className={`xa-pill ${level === lv ? 'active' : ''}`}
+                  style={{ textTransform: 'capitalize' }}
+                  onClick={() => setLevel(lv)}
+                >
+                  {lv}
+                </button>
+              ))}
+            </div>
+            <span className="xa-mono" style={{ fontSize: 11, fontWeight: 400, color: '#71717a' }}>
+              {logs.length ? `1–${logs.length}` : '0'} of {logs.length}
+            </span>
+          </div>
+        </div>
+
+        <div>
+          {logs.length === 0 && (
+            <div style={{ padding: 28, fontSize: 13, color: '#71717a' }}>No logs found.</div>
+          )}
+          {logs.map((l) => {
+            const expanded = openId === l.id;
+            const lvTone =
+              l.level === 'security' || l.level === 'error'
+                ? 'xa-badge--rose'
+                : l.level === 'warn'
+                  ? 'xa-badge--amber'
+                  : 'xa-badge--muted';
+            return (
+              <div key={l.id} style={{ borderBottom: '1px solid rgba(255,255,255,0.05)' }}>
+                <button
+                  type="button"
+                  onClick={() => setOpenId(expanded ? null : l.id)}
+                  style={{
+                    width: '100%',
+                    border: 0,
+                    background: expanded ? 'rgba(255,255,255,0.025)' : 'transparent',
+                    padding: '12px 18px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    textAlign: 'left',
+                    color: '#e4e4e7',
+                    cursor: 'pointer'
+                  }}
+                >
+                  {expanded ? <ChevronDown size={14} color="#71717a" /> : <ChevronRight size={14} color="#71717a" />}
+                  <span className={`xa-badge ${lvTone}`} style={{ fontSize: 11 }}>{l.level}</span>
+                  <span className="xa-mono" style={{ fontSize: 11, fontWeight: 400, color: '#71717a', whiteSpace: 'nowrap' }}>
+                    {formatDateTime(l.created_at)}
+                  </span>
+                  <span className="xa-badge xa-badge--sky" style={{ fontSize: 11 }}>PANEL</span>
+                  <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: 'var(--px-font)', fontSize: 14, fontWeight: 500, color: '#fafafa' }}>
+                    {l.message}
+                  </span>
+                  <span className="xa-mono" style={{ fontSize: 11, fontWeight: 400, color: '#71717a', whiteSpace: 'nowrap' }}>
+                    {l.username || 'system'}
+                  </span>
+                </button>
+                {expanded && (
+                  <div style={{ padding: '10px 18px 14px 42px', background: 'rgba(255,255,255,0.015)', fontSize: 12, color: '#9e9e9e', display: 'flex', gap: 18, flexWrap: 'wrap' }}>
+                    <span>Event: <code className="xa-mono" style={{ color: '#e4e4e7' }}>{l.event}</code></span>
+                    <span>IP: <code className="xa-mono" style={{ color: '#e4e4e7' }}>{l.ip || '—'}</code></span>
+                    <span>Actor: <code className="xa-mono" style={{ color: '#e4e4e7' }}>{l.username || 'system'}</code></span>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </section>
     </div>
   );
 }

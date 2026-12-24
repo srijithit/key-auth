@@ -1,267 +1,261 @@
 import React, { useState } from 'react';
-import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   Activity,
   AppWindow,
-  BookOpen,
+  Check,
+  ChevronDown,
   CreditCard,
   FileArchive,
-  KeyRound,
+  FileText,
+  Home,
+  Key,
   Layers,
   LayoutDashboard,
   LogOut,
   Menu,
   MessageSquare,
-  ScrollText,
-  Settings,
   ShieldBan,
   Terminal,
+  UserPlus,
   Users,
   UsersRound,
   Variable,
   Webhook,
   X
 } from 'lucide-react';
-import { BrandLogo } from './BrandMark';
+import { AdamAuthMark } from './BrandMark';
+import SpotlightCursor from './SpotlightCursor';
 import { useAuth } from '../context/AuthContext';
 
 const NAV_GROUPS = [
   {
-    label: 'Workspace',
+    label: 'CORE',
     items: [
-      { to: '/app/overview', label: 'Overview', icon: LayoutDashboard },
-      { to: '/app/apps', label: 'Applications', icon: AppWindow }
+      { to: '/app/overview', label: 'Dashboard', icon: LayoutDashboard }
     ]
   },
   {
-    label: 'Access & Licensing',
+    label: 'MANAGE',
     items: [
-      { to: '/app/licenses', label: 'Licenses', icon: KeyRound },
+      { to: '/app/licenses', label: 'Keys', icon: Key },
       { to: '/app/users', label: 'Users', icon: Users },
+      { to: '/app/clients', label: 'Clients', icon: UserPlus, ownerOnly: true },
+      { to: '/app/logs', label: 'Logs', icon: FileText },
+      { to: '/app/api-settings', label: 'API settings', icon: Terminal },
+      { to: '/app/apps', label: 'Manage apps', icon: AppWindow, ownerOnly: true }
+    ]
+  },
+  {
+    label: 'EXTRAS',
+    ownerOnly: true,
+    items: [
       { to: '/app/subscriptions', label: 'Subscriptions', icon: Layers },
       { to: '/app/sessions', label: 'Sessions', icon: Activity },
-      { to: '/app/tokens', label: 'Tokens', icon: CreditCard }
-    ]
-  },
-  {
-    label: 'Toolkit & Rules',
-    items: [
+      { to: '/app/tokens', label: 'Tokens', icon: CreditCard },
       { to: '/app/variables', label: 'Variables', icon: Variable },
       { to: '/app/files', label: 'Files', icon: FileArchive },
-      { to: '/app/webhooks', label: 'Webhooks & Bots', icon: Webhook },
-      { to: '/app/rules', label: 'Blacklists & Rules', icon: ShieldBan },
-      { to: '/app/chat', label: 'Chatrooms', icon: MessageSquare },
-      { to: '/app/logs', label: 'Event Logs', icon: ScrollText }
-    ]
-  },
-  {
-    label: 'Organization',
-    items: [
+      { to: '/app/webhooks', label: 'Webhooks', icon: Webhook },
+      { to: '/app/rules', label: 'Rules', icon: ShieldBan },
+      { to: '/app/chat', label: 'Chat', icon: MessageSquare },
       { to: '/app/team', label: 'Team', icon: UsersRound },
-      { to: '/app/sandbox', label: 'API Sandbox', icon: Terminal },
-      { to: '/app/settings', label: 'Account & Billing', icon: Settings },
-      { to: '/docs', label: 'Documentation', icon: BookOpen }
+      { to: '/app/sandbox', label: 'API Sandbox', icon: Terminal }
     ]
   }
 ];
 
+export function PageBreadcrumb({ appName }) {
+  return (
+    <div className="xa-breadcrumb">
+      <Home size={12} />
+      <span>Home</span>
+      <span>/</span>
+      <strong>{appName || 'ADAM Auth'}</strong>
+    </div>
+  );
+}
+
 export default function DashboardLayout() {
   const { account, apps, activeApp, setActiveAppId, logout, loading } = useAuth();
-  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [appMenuOpen, setAppMenuOpen] = useState(false);
   const navigate = useNavigate();
+  const location = useLocation();
 
   if (loading) {
     return (
-      <div style={{ minHeight: '100vh', background: '#090a0c', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#8f96a3' }}>
-        Loading ADAM CORP workspace…
+      <div className="xa-shell-root" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <div className="xa-grid-bg" aria-hidden="true" />
+        <div style={{ position: 'relative', zIndex: 2, color: '#9e9e9e', fontSize: 13 }}>Loading workspace…</div>
       </div>
     );
   }
 
   if (!account) {
-    navigate('/app/login', { replace: true });
+    navigate('/', { replace: true });
     return null;
   }
 
   const handleLogout = async () => {
     await logout();
-    navigate('/app/login');
+    navigate('/');
   };
 
-  return (
-    <div style={{ minHeight: '100vh', display: 'flex', background: '#090a0c', color: '#f2f2f3' }}>
-      {/* Mobile overlay */}
-      {sidebarOpen && (
-        <div
-          onClick={() => setSidebarOpen(false)}
-          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.65)', zIndex: 40 }}
-        />
-      )}
-
-      {/* Sidebar */}
-      <aside
-        style={{
-          width: 248,
-          flexShrink: 0,
-          background: '#0c0e12',
-          borderRight: '1px solid #1f232b',
-          display: 'flex',
-          flexDirection: 'column',
-          position: 'fixed',
-          top: 0,
-          bottom: 0,
-          left: sidebarOpen ? 0 : undefined,
-          zIndex: 50
-        }}
-        className={`ac-sidebar ${sidebarOpen ? 'open' : ''}`}
+  const renderSidebarBody = (isMobile = false) => (
+    <>
+      <Link
+        to="/app/settings"
+        className="xa-side-acct"
+        onClick={() => isMobile && setMobileOpen(false)}
+        title="Account Settings"
       >
-        <div style={{ height: 68, padding: '0 20px', borderBottom: '1px solid #1c2028', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <Link to="/" onClick={() => setSidebarOpen(false)}>
-            <BrandLogo compact />
-          </Link>
-          <button
-            type="button"
-            onClick={() => setSidebarOpen(false)}
-            className="ac-mobile-toggle"
-            style={{ padding: 5 }}
-            aria-label="Close sidebar"
-          >
-            <X size={16} />
-          </button>
+        <div className="xa-side-avatar">
+          {account.avatar_url ? (
+            <img src={account.avatar_url} alt={account.full_name || account.username} style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
+          ) : (
+            <AdamAuthMark size={30} />
+          )}
         </div>
-
-        {/* App switcher */}
-        <div style={{ padding: '14px 14px 8px' }}>
-          <label className="mono" style={{ display: 'block', fontSize: 9, letterSpacing: '1.3px', color: '#6f7787', marginBottom: 6 }}>
-            ACTIVE APPLICATION
-          </label>
-          <select
-            className="ac-input"
-            style={{ fontSize: 12.5, padding: '8px 10px', background: '#12151c' }}
-            value={activeApp?.id || ''}
-            onChange={(e) => setActiveAppId(Number(e.target.value))}
-          >
-            {apps.length === 0 && <option value="">No applications</option>}
-            {apps.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name} (v{a.version})
-              </option>
-            ))}
-          </select>
+        <div className="xa-side-label" style={{ minWidth: 0, display: 'flex', alignItems: 'baseline', gap: 6, fontFamily: 'var(--px-sidebar)' }}>
+          <span style={{ fontSize: 13, fontWeight: 700, color: '#fafafa', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {account.full_name || account.username}
+          </span>
+          <span style={{ fontSize: 11, fontWeight: 600, letterSpacing: '0.12em', color: '#71717a', textTransform: 'uppercase' }}>
+            | {account.role || 'CLIENT'}
+          </span>
         </div>
+      </Link>
 
-        <nav style={{ flex: 1, overflowY: 'auto', padding: '8px 12px 18px' }}>
-          {NAV_GROUPS.map((group) => (
-            <div key={group.label} style={{ marginTop: 14 }}>
-              <div className="mono" style={{ fontSize: 9, letterSpacing: '1.4px', color: '#5c6473', textTransform: 'uppercase', padding: '0 10px 6px' }}>
-                {group.label}
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                {group.items.map((item) => {
-                  const Icon = item.icon;
-                  return (
-                    <NavLink
-                      key={item.to}
-                      to={item.to}
-                      onClick={() => setSidebarOpen(false)}
-                      style={({ isActive }) => ({
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 10,
-                        padding: '8px 10px',
-                        borderRadius: 7,
-                        fontSize: 12.8,
-                        fontWeight: isActive ? 600 : 400,
-                        color: isActive ? '#fff' : '#969eab',
-                        background: isActive ? 'rgba(21,93,252,0.16)' : 'transparent',
-                        border: isActive ? '1px solid rgba(21,93,252,0.45)' : '1px solid transparent',
-                        transition: 'all 0.15s ease'
-                      })}
-                    >
-                      <Icon size={15} />
-                      <span>{item.label}</span>
-                    </NavLink>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-        </nav>
-
-        <div style={{ padding: 14, borderTop: '1px solid #1c2028', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-          <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: 12.5, fontWeight: 600, color: '#fff', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {account.username}
-            </div>
-            <div className="mono" style={{ fontSize: 9.5, color: '#8badff', textTransform: 'uppercase' }}>
-              {account.plan} plan
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={handleLogout}
-            title="Sign out"
-            className="ac-btn outline-xs"
-            style={{ padding: 7 }}
-          >
-            <LogOut size={14} />
-          </button>
-        </div>
-      </aside>
-
-      {/* Main Content */}
-      <div className="ac-dash-main" style={{ flex: 1, marginLeft: 248, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-        <header
-          style={{
-            height: 68,
-            padding: '0 28px',
-            borderBottom: '1px solid #1d2129',
-            background: 'rgba(9,10,12,0.88)',
-            backdropFilter: 'blur(12px)',
-            position: 'sticky',
-            top: 0,
-            zIndex: 30,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 16
-          }}
+      {/* App Switcher Combobox */}
+      <div className="xa-app-combo-wrap">
+        <button
+          type="button"
+          className="xa-app-combo"
+          onClick={() => setAppMenuOpen((o) => !o)}
+          aria-expanded={appMenuOpen}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <button
-              type="button"
-              onClick={() => setSidebarOpen(true)}
-              className="ac-mobile-toggle"
-              aria-label="Open menu"
-            >
-              <Menu size={18} />
-            </button>
-            <span className="mono" style={{ fontSize: 10.5, color: '#7d8594' }}>
-              OWNER ID: <span style={{ color: '#e5e9f0' }}>{account.owner_id}</span>
-            </span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span className="ac-badge green">
-              <span className="dot-green" /> API v1.3 Live
-            </span>
-          <Link to="/app/sandbox" className="ac-btn outline-xs" style={{ textDecoration: 'none' }}>
-            <Terminal size={12} /> Test API
-          </Link>
-          </div>
-        </header>
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {activeApp?.name || 'SELECT APP'}
+          </span>
+          <ChevronDown size={14} style={{ flexShrink: 0, opacity: 0.7 }} />
+        </button>
 
-        <main style={{ flex: 1, padding: '28px', maxWidth: 1260, width: '100%', margin: '0 auto' }}>
-          <Outlet />
-        </main>
+        {appMenuOpen && (
+          <div className="xa-app-menu">
+            {apps.length === 0 && (
+              <div style={{ padding: '8px 10px', fontSize: 11.5, color: '#71717a' }}>No applications</div>
+            )}
+            {apps.map((a) => (
+              <button
+                key={a.id}
+                type="button"
+                className={`xa-app-opt ${activeApp?.id === a.id ? 'selected' : ''}`}
+                onClick={() => {
+                  setActiveAppId(a.id);
+                  setAppMenuOpen(false);
+                }}
+              >
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.name}</span>
+                {activeApp?.id === a.id && <Check size={12} />}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      <style>{`
-        @media (max-width: 960px) {
-          .ac-sidebar { transform: translateX(-100%); transition: transform 0.25s ease; }
-          .ac-sidebar.open { transform: translateX(0); }
-          .ac-dash-main { margin-left: 0 !important; }
-        }
-      `}</style>
+      {/* Nav Groups */}
+      <nav className="xa-nav-scroll" aria-label="Dashboard navigation">
+        {NAV_GROUPS.filter((g) => !g.ownerOnly || account.role !== 'client').map((group) => (
+          <div key={group.label} className="xa-nav-group">
+            <div className="xa-nav-group-label xa-side-label">{group.label}</div>
+            {group.items
+              .filter((item) => !item.ownerOnly || account.role !== 'client')
+              .map((item) => {
+              const Icon = item.icon;
+              return (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  title={item.label}
+                  onClick={() => {
+                    if (isMobile) setMobileOpen(false);
+                    setAppMenuOpen(false);
+                  }}
+                  className={({ isActive }) => `xa-nav-item ${isActive ? 'active' : ''}`}
+                >
+                  <Icon strokeWidth={1.6} />
+                  <span className="xa-side-label">{item.label}</span>
+                </NavLink>
+              );
+            })}
+          </div>
+        ))}
+      </nav>
+
+      {/* Sign out footer */}
+      <div className="xa-side-foot">
+        <button type="button" className="xa-nav-item" onClick={handleLogout} title="Sign out">
+          <LogOut strokeWidth={1.6} />
+          <span className="xa-side-label">Sign out</span>
+        </button>
+      </div>
+    </>
+  );
+
+  return (
+    <div className="xa-shell-root">
+      <div className="xa-grid-bg" aria-hidden="true" />
+      <SpotlightCursor />
+
+      {/* Mobile trigger */}
+      <button
+        type="button"
+        className="xa-mobile-trigger"
+        onClick={() => setMobileOpen(true)}
+        aria-label="Open navigation"
+      >
+        <Menu size={18} />
+      </button>
+
+      {/* Mobile Drawer */}
+      {mobileOpen && (
+        <>
+          <div className="xa-side-mobile-backdrop" onClick={() => setMobileOpen(false)} />
+          <aside className="xa-side-mobile-drawer">
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 6 }}>
+              <button
+                type="button"
+                onClick={() => setMobileOpen(false)}
+                className="xa-tbtn xa-tbtn--xs"
+                aria-label="Close navigation"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            {renderSidebarBody(true)}
+          </aside>
+        </>
+      )}
+
+      {/* Floating Desktop Rail */}
+      <aside
+        className={`xa-side-wrap ${expanded ? 'is-expanded' : ''}`}
+        onMouseEnter={() => setExpanded(true)}
+        onMouseLeave={() => {
+          setExpanded(false);
+          setAppMenuOpen(false);
+        }}
+      >
+        <div className="xa-side-rail">{renderSidebarBody(false)}</div>
+      </aside>
+
+      {/* Fluid Main Deck (no topbar) */}
+      <main className={`xa-deck ${expanded ? 'is-expanded' : ''}`}>
+        <div key={location.pathname} className="xa-page-enter">
+          <Outlet />
+        </div>
+      </main>
     </div>
   );
 }

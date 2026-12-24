@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" fill="none">
+  <defs>
+    <linearGradient id="adamLogoLight" x1="24" y1="16" x2="56" y2="80" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#26a9e0"/>
+      <stop offset="100%" stop-color="#0f6bb8"/>
+    </linearGradient>
+    <linearGradient id="adamLogoDark" x1="48" y1="16" x2="78" y2="80" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1b82d1"/>
+      <stop offset="100%" stop-color="#084c8d"/>
+    </linearGradient>
+  </defs>
+  <rect width="96" height="96" rx="20" fill="#000000"/>
+  <path
+    d="M40.4 16H55.6L81 80H63.5L57.5 63.4H38.5L32.5 80H15L40.4 16ZM48 34.2L41.8 51.6H54.2L48 34.2Z"
+    fill="url(#adamLogoLight)"
+  />
+  <path
+    d="M48 16H55.6L81 80H63.5L48 34.2V16Z"
+    fill="url(#adamLogoDark)"
+    fill-opacity="0.65"
+  />
+</svg>

@@ -1,9 +1,81 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
 import { Pool } from '@neondatabase/serverless';
 import { attachDatabasePool } from '@vercel/functions';
-import { getDatabaseUrl } from './config.js';
+import { CONFIG, getDatabaseUrl } from './config.js';
 
 let _pool = null;
+let _sqliteDb = null;
 let _schemaPromise = null;
+
+export function isUsingLocalSqlite() {
+  return !CONFIG.IS_VERCEL && !getDatabaseUrl();
+}
+
+function getSqliteDb() {
+  if (!_sqliteDb) {
+    const require = createRequire(import.meta.url);
+    const { DatabaseSync } = require('node:sqlite');
+    const dataDir = path.resolve(process.cwd(), process.env.DATA_DIR || './data');
+    fs.mkdirSync(dataDir, { recursive: true });
+    const dbPath = path.join(dataDir, 'local-dev.sqlite');
+    _sqliteDb = new DatabaseSync(dbPath);
+    _sqliteDb.exec('PRAGMA foreign_keys = ON;');
+    console.log(`  [DB] No DATABASE_URL set — using local SQLite at ${dbPath}`);
+  }
+  return _sqliteDb;
+}
+
+function pgToSqliteSql(text) {
+  return String(text || '')
+    .replace(/TO_CHAR\(\s*([a-zA-Z0-9_.]+)\s+AT\s+TIME\s+ZONE\s+'UTC'\s*,\s*'YYYY-MM-DD'\s*\)/gi, 'substr($1, 1, 10)')
+    .replace(/NOW\(\)\s*-\s*INTERVAL\s+'(\d+)\s+([a-zA-Z]+)'/gi, (_m, n, unit) => {
+      const u = unit.toLowerCase();
+      return `strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${n} ${u}')`;
+    })
+    .replace(/NOW\(\)/gi, "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')")
+    .replace(/::(int|integer|text|bigint|boolean)/gi, '')
+    .replace(/\bFOR\s+UPDATE\b/gi, '')
+    .replace(/\$(\d+)/g, '?$1');
+}
+
+function pgSchemaToSqlite(sql) {
+  return sql
+    .replace(/\bSERIAL PRIMARY KEY\b/gi, 'INTEGER PRIMARY KEY AUTOINCREMENT')
+    .replace(/\bTIMESTAMPTZ NOT NULL DEFAULT NOW\(\)/gi, "TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))")
+    .replace(/\bTIMESTAMPTZ\b/gi, 'TEXT');
+}
+
+function normalizeSqliteParams(params = []) {
+  return params.map((p) => {
+    if (p === undefined) return null;
+    if (typeof p === 'boolean') return p ? 1 : 0;
+    if (p instanceof Date) return p.toISOString();
+    return p;
+  });
+}
+
+function runSqliteQuery(db, text, params = []) {
+  const sql = pgToSqliteSql(text).trim();
+  const safeParams = normalizeSqliteParams(params);
+  try {
+    const stmt = db.prepare(sql);
+    const returnsRows = /^(SELECT|WITH|PRAGMA)\b/i.test(sql) || /\bRETURNING\b/i.test(sql);
+    if (returnsRows) {
+      const rawRows = stmt.all(...safeParams);
+      const rows = rawRows.map((r) => ({ ...r }));
+      return { rows, rowCount: rows.length };
+    }
+    const info = stmt.run(...safeParams);
+    return { rows: [], rowCount: Number(info?.changes || 0) };
+  } catch (err) {
+    if (String(err?.message || '').includes('UNIQUE constraint failed')) {
+      err.code = '23505';
+    }
+    throw err;
+  }
+}
 
 // Lazy pool initialization so module import never fails at build time
 export function getPool() {
@@ -26,20 +98,38 @@ export function getPool() {
 }
 
 export async function query(text, params = []) {
+  if (isUsingLocalSqlite()) {
+    return runSqliteQuery(getSqliteDb(), text, params);
+  }
   return getPool().query(text, params);
 }
 
 export async function queryOne(text, params = []) {
-  const res = await getPool().query(text, params);
+  const res = await query(text, params);
   return res.rows[0] || null;
 }
 
 export async function queryAll(text, params = []) {
-  const res = await getPool().query(text, params);
+  const res = await query(text, params);
   return res.rows;
 }
 
 export async function withTransaction(fn) {
+  if (isUsingLocalSqlite()) {
+    const db = getSqliteDb();
+    const client = {
+      query: async (text, params = []) => runSqliteQuery(db, text, params)
+    };
+    db.exec('BEGIN');
+    try {
+      const result = await fn(client);
+      db.exec('COMMIT');
+      return result;
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
   const client = await getPool().connect();
   try {
     await client.query('BEGIN');
@@ -59,15 +149,29 @@ const SCHEMA_SQL = `
     id SERIAL PRIMARY KEY,
     email TEXT NOT NULL,
     username TEXT NOT NULL,
+    full_name TEXT NOT NULL DEFAULT '',
+    avatar_url TEXT NOT NULL DEFAULT '',
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'owner',
     plan TEXT NOT NULL DEFAULT 'tester',
     billing_cycle TEXT NOT NULL DEFAULT 'yearly',
     owner_id TEXT NOT NULL UNIQUE,
+    totp_secret TEXT NOT NULL DEFAULT '',
+    totp_enabled INTEGER NOT NULL DEFAULT 0,
+    disabled INTEGER NOT NULL DEFAULT 0,
+    parent_account_id INTEGER,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   );
   CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_email_lower ON accounts (LOWER(email));
+
+  CREATE TABLE IF NOT EXISTS client_app_access (
+    id SERIAL PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    app_id INTEGER NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(account_id, app_id)
+  );
 
   CREATE TABLE IF NOT EXISTS applications (
     id SERIAL PRIMARY KEY,
@@ -309,10 +413,57 @@ const SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS idx_api_requests_app ON api_requests(app_id, created_at);
 `;
 
+async function ensureAccountMigrations() {
+  const newCols = [
+    ['full_name', "TEXT NOT NULL DEFAULT ''"],
+    ['avatar_url', "TEXT NOT NULL DEFAULT ''"],
+    ['totp_secret', "TEXT NOT NULL DEFAULT ''"],
+    ['totp_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+    ['disabled', 'INTEGER NOT NULL DEFAULT 0'],
+    ['parent_account_id', 'INTEGER']
+  ];
+  if (isUsingLocalSqlite()) {
+    const db = getSqliteDb();
+    const existing = db.prepare('PRAGMA table_info(accounts)').all().map((r) => r.name);
+    for (const [col, def] of newCols) {
+      if (!existing.includes(col)) {
+        db.exec(`ALTER TABLE accounts ADD COLUMN ${col} ${def};`);
+      }
+    }
+    db.exec(
+      `CREATE TABLE IF NOT EXISTS client_app_access (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        app_id INTEGER NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+        UNIQUE(account_id, app_id)
+      );`
+    );
+  } else {
+    for (const [col, def] of newCols) {
+      await query(`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS ${col} ${def}`);
+    }
+    await query(
+      `CREATE TABLE IF NOT EXISTS client_app_access (
+        id SERIAL PRIMARY KEY,
+        account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        app_id INTEGER NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE(account_id, app_id)
+      )`
+    );
+  }
+}
+
 export async function ensureSchema() {
   if (!_schemaPromise) {
     _schemaPromise = (async () => {
-      await query(SCHEMA_SQL);
+      if (isUsingLocalSqlite()) {
+        getSqliteDb().exec(pgSchemaToSqlite(SCHEMA_SQL));
+      } else {
+        await query(SCHEMA_SQL);
+      }
+      await ensureAccountMigrations();
     })().catch((err) => {
       _schemaPromise = null;
       throw err;

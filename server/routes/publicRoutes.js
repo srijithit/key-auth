@@ -1,12 +1,19 @@
 import express from 'express';
-import { queryAll, queryOne } from '../db.js';
+import { isUsingLocalSqlite, queryAll, queryOne } from '../db.js';
 import { CONFIG } from '../config.js';
 
 const router = express.Router();
 
 router.get('/health', async (_req, res) => {
   let dbStatus = 'unconfigured';
-  if (process.env.DATABASE_URL || process.env.POSTGRES_URL) {
+  if (isUsingLocalSqlite()) {
+    try {
+      await queryOne('SELECT 1 AS ok');
+      dbStatus = 'connected (local-sqlite)';
+    } catch (err) {
+      dbStatus = `error: ${err.message}`;
+    }
+  } else if (process.env.DATABASE_URL || process.env.POSTGRES_URL) {
     try {
       await queryOne('SELECT 1 AS ok');
       dbStatus = 'connected';

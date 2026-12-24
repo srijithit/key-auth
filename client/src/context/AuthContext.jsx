@@ -48,9 +48,15 @@ export function AuthProvider({ children }) {
     refreshMe();
   }, [refreshMe]);
 
-  const login = async (email, password) => {
-    const res = await apiFetch('/api/auth/login', { method: 'POST', body: { email, password } });
-    setToken(res.token);
+  const login = async (identifier, password, remember = true) => {
+    const res = await apiFetch('/api/auth/login', {
+      method: 'POST',
+      body: { email: identifier, password }
+    });
+    if (res.requires2fa) {
+      return res;
+    }
+    setToken(res.token, remember);
     setAccount(res.account);
     setPlanLimits(res.planLimits);
     await loadApps();
@@ -59,7 +65,22 @@ export function AuthProvider({ children }) {
 
   const register = async (username, email, password) => {
     const res = await apiFetch('/api/auth/register', { method: 'POST', body: { username, email, password } });
+    if (res.requires2fa) {
+      return res;
+    }
     setToken(res.token);
+    setAccount(res.account);
+    setPlanLimits(res.planLimits);
+    await loadApps();
+    return res;
+  };
+
+  const verify2fa = async (challengeToken, code, remember = true) => {
+    const res = await apiFetch('/api/auth/verify-2fa', {
+      method: 'POST',
+      body: { challengeToken, code }
+    });
+    setToken(res.token, remember);
     setAccount(res.account);
     setPlanLimits(res.planLimits);
     await loadApps();
@@ -95,6 +116,7 @@ export function AuthProvider({ children }) {
         loading,
         login,
         register,
+        verify2fa,
         logout,
         loadApps,
         refreshMe

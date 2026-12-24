@@ -9,10 +9,13 @@ import { CONFIG } from '../config.js';
 import {
   generateAccessToken,
   generateMaskedKey,
+  randomOwnerId,
   randomSecret,
   randomToken,
   safeCsvCell
 } from '../cryptoUtils.js';
+import { buildOtpAuthUrl, generateBase32Secret, generateTotpCode } from '../totp.js';
+import QRCode from 'qrcode';
 import { requireAuth, requireOwnedApp } from '../auth.js';
 import { dispatchWebhooks } from '../webhooks.js';
 
@@ -28,21 +31,36 @@ const upload = multer({
 // ================= APPLICATIONS =================
 router.get('/apps', async (req, res, next) => {
   try {
-    const apps = await queryAll(
-      `SELECT a.*,
-        (SELECT COUNT(*)::int FROM app_users u WHERE u.app_id = a.id) AS user_count,
-        (SELECT COUNT(*)::int FROM licenses l WHERE l.app_id = a.id) AS license_count,
-        (SELECT COUNT(*)::int FROM sessions s WHERE s.app_id = a.id AND s.validated = 1 AND s.expires_at > NOW()) AS session_count
-       FROM applications a
-       WHERE a.account_id = $1
-       ORDER BY a.id ASC`,
-      [req.account.id]
-    );
+    let apps;
+    if (req.account.role === 'client') {
+      apps = await queryAll(
+        `SELECT a.*,
+          (SELECT COUNT(*)::int FROM app_users u WHERE u.app_id = a.id) AS user_count,
+          (SELECT COUNT(*)::int FROM licenses l WHERE l.app_id = a.id) AS license_count,
+          (SELECT COUNT(*)::int FROM sessions s WHERE s.app_id = a.id AND s.validated = 1 AND s.expires_at > NOW()) AS session_count
+         FROM applications a
+         JOIN client_app_access c ON c.app_id = a.id
+         WHERE c.account_id = $1
+         ORDER BY a.id ASC`,
+        [req.account.id]
+      );
+    } else {
+      apps = await queryAll(
+        `SELECT a.*,
+          (SELECT COUNT(*)::int FROM app_users u WHERE u.app_id = a.id) AS user_count,
+          (SELECT COUNT(*)::int FROM licenses l WHERE l.app_id = a.id) AS license_count,
+          (SELECT COUNT(*)::int FROM sessions s WHERE s.app_id = a.id AND s.validated = 1 AND s.expires_at > NOW()) AS session_count
+         FROM applications a
+         WHERE a.account_id = $1
+         ORDER BY a.id ASC`,
+        [req.account.id]
+      );
+    }
     res.json({ apps });
   } catch (err) { next(err); }
 });
 
-router.post('/apps', async (req, res, next) => {
+router.post('/apps', requireOwnerRole, async (req, res, next) => {
   try {
     const limits = CONFIG.PLAN_LIMITS[req.account.plan] || CONFIG.PLAN_LIMITS.tester;
     const countRow = await queryOne('SELECT COUNT(*)::int AS c FROM applications WHERE account_id = $1', [req.account.id]);
@@ -70,7 +88,7 @@ router.post('/apps', async (req, res, next) => {
   } catch (err) { return next(err); }
 });
 
-router.patch('/apps/:appId', requireOwnedApp, async (req, res, next) => {
+router.patch('/apps/:appId', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     const b = req.body || {};
     const cur = req.appRecord;
@@ -106,7 +124,7 @@ router.patch('/apps/:appId', requireOwnedApp, async (req, res, next) => {
   } catch (err) { return next(err); }
 });
 
-router.post('/apps/:appId/rotate-secret', requireOwnedApp, async (req, res, next) => {
+router.post('/apps/:appId/rotate-secret', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     const newSecret = randomSecret();
     await query('UPDATE applications SET secret = $1, updated_at = NOW() WHERE id = $2', [newSecret, req.appRecord.id]);
@@ -124,7 +142,7 @@ router.post('/apps/:appId/rotate-seller-key', requireOwnedApp, async (req, res, 
   } catch (err) { next(err); }
 });
 
-router.delete('/apps/:appId', requireOwnedApp, async (req, res, next) => {
+router.delete('/apps/:appId', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     // Clean up any private blobs associated with this app before cascading delete
     const files = await queryAll("SELECT storage_name FROM files WHERE app_id = $1 AND storage_name <> ''", [req.appRecord.id]);
@@ -145,18 +163,29 @@ router.get('/apps/:appId/overview', requireOwnedApp, async (req, res, next) => {
       bannedUsers,
       totalLicenses,
       unusedLicenses,
+      usedLicenses,
+      pausedLicenses,
+      bannedLicenses,
       activeSessionsCount,
       requests24h,
       webhooksCount,
       filesCount,
       recentLogs,
       activeSessions,
-      rawDaily
+      rawApiDaily,
+      rawLogsDaily,
+      rawThreatsDaily,
+      rawUsersDaily,
+      rawKeysDaily,
+      rawSessionsDaily
     ] = await Promise.all([
       queryOne('SELECT COUNT(*)::int AS c FROM app_users WHERE app_id = $1', [appId]),
       queryOne('SELECT COUNT(*)::int AS c FROM app_users WHERE app_id = $1 AND banned = 1', [appId]),
       queryOne('SELECT COUNT(*)::int AS c FROM licenses WHERE app_id = $1', [appId]),
       queryOne("SELECT COUNT(*)::int AS c FROM licenses WHERE app_id = $1 AND status = 'unused'", [appId]),
+      queryOne("SELECT COUNT(*)::int AS c FROM licenses WHERE app_id = $1 AND status = 'used'", [appId]),
+      queryOne("SELECT COUNT(*)::int AS c FROM licenses WHERE app_id = $1 AND status IN ('paused','expired')", [appId]),
+      queryOne("SELECT COUNT(*)::int AS c FROM licenses WHERE app_id = $1 AND status = 'banned'", [appId]),
       queryOne('SELECT COUNT(*)::int AS c FROM sessions WHERE app_id = $1 AND validated = 1 AND expires_at > NOW()', [appId]),
       queryOne("SELECT COUNT(*)::int AS c FROM api_requests WHERE app_id = $1 AND created_at >= NOW() - INTERVAL '1 day'", [appId]),
       queryOne('SELECT COUNT(*)::int AS c FROM webhooks WHERE app_id = $1 AND active = 1', [appId]),
@@ -168,22 +197,95 @@ router.get('/apps/:appId/overview', requireOwnedApp, async (req, res, next) => {
                 COUNT(*)::int AS total,
                 SUM(CASE WHEN success = 1 THEN 1 ELSE 0 END)::int AS ok
          FROM api_requests
-         WHERE app_id = $1 AND created_at >= NOW() - INTERVAL '7 days'
+         WHERE app_id = $1 AND created_at >= NOW() - INTERVAL '14 days'
+         GROUP BY day ORDER BY day ASC`,
+        [appId]
+      ),
+      queryAll(
+        `SELECT TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
+                COUNT(*)::int AS total
+         FROM logs
+         WHERE app_id = $1 AND created_at >= NOW() - INTERVAL '14 days'
+         GROUP BY day ORDER BY day ASC`,
+        [appId]
+      ),
+      queryAll(
+        `SELECT TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
+                COUNT(*)::int AS total
+         FROM logs
+         WHERE app_id = $1 AND level IN ('security', 'error', 'warn') AND created_at >= NOW() - INTERVAL '14 days'
+         GROUP BY day ORDER BY day ASC`,
+        [appId]
+      ),
+      queryAll(
+        `SELECT TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
+                COUNT(*)::int AS total
+         FROM app_users
+         WHERE app_id = $1 AND created_at >= NOW() - INTERVAL '14 days'
+         GROUP BY day ORDER BY day ASC`,
+        [appId]
+      ),
+      queryAll(
+        `SELECT TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
+                COUNT(*)::int AS total
+         FROM licenses
+         WHERE app_id = $1 AND created_at >= NOW() - INTERVAL '14 days'
+         GROUP BY day ORDER BY day ASC`,
+        [appId]
+      ),
+      queryAll(
+        `SELECT TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
+                COUNT(*)::int AS total
+         FROM sessions
+         WHERE app_id = $1 AND created_at >= NOW() - INTERVAL '14 days'
          GROUP BY day ORDER BY day ASC`,
         [appId]
       )
     ]);
 
-    const dailyRequests = [];
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date(Date.now() - i * 86400 * 1000).toISOString().slice(0, 10);
-      const hit = rawDaily.find((r) => r.day === d);
-      dailyRequests.push({
-        day: d.slice(5),
-        total: hit ? Number(hit.total) : 0,
-        ok: hit ? Number(hit.ok) : 0
+    const toMap = (rows) => new Map((rows || []).map((r) => [String(r.day).slice(0, 10), r]));
+    const apiMap = toMap(rawApiDaily);
+    const logsMap = toMap(rawLogsDaily);
+    const threatsMap = toMap(rawThreatsDaily);
+    const usersMap = toMap(rawUsersDaily);
+    const keysMap = toMap(rawKeysDaily);
+    const sessionsMap = toMap(rawSessionsDaily);
+
+    const series14 = [];
+    const now = new Date();
+    for (let i = 13; i >= 0; i--) {
+      const dt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - i));
+      const isoDay = dt.toISOString().slice(0, 10);
+      const label = dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+      const apiRow = apiMap.get(isoDay);
+      const apiTotal = apiRow ? Number(apiRow.total) : 0;
+      const apiOk = apiRow ? Number(apiRow.ok) : 0;
+      const logTotal = Number(logsMap.get(isoDay)?.total || 0);
+      const threatLogs = Number(threatsMap.get(isoDay)?.total || 0);
+      series14.push({
+        day: isoDay,
+        label,
+        events: apiTotal + logTotal,
+        threats: Math.max(0, apiTotal - apiOk) + threatLogs,
+        sessions: Number(sessionsMap.get(isoDay)?.total || 0),
+        users: Number(usersMap.get(isoDay)?.total || 0),
+        keys: Number(keysMap.get(isoDay)?.total || 0)
       });
     }
+
+    const dailyRequests = series14.slice(-7).map((d) => ({
+      day: d.day.slice(5),
+      total: d.events,
+      ok: Math.max(0, d.events - d.threats)
+    }));
+
+    const todayRow = series14[series14.length - 1] || { events: 0, threats: 0, sessions: 0, users: 0, keys: 0 };
+    const yesterdayRow = series14[series14.length - 2] || { events: 0, threats: 0, sessions: 0, users: 0, keys: 0 };
+    const calcDelta = (today, prev) => {
+      if (prev === 0) return today > 0 ? `+${today * 100}%` : '0%';
+      const pct = Math.round(((today - prev) / prev) * 100);
+      return `${pct > 0 ? '+' : ''}${pct}%`;
+    };
 
     res.json({
       app: req.appRecord,
@@ -192,14 +294,30 @@ router.get('/apps/:appId/overview', requireOwnedApp, async (req, res, next) => {
         bannedUsers: bannedUsers?.c || 0,
         totalLicenses: totalLicenses?.c || 0,
         unusedLicenses: unusedLicenses?.c || 0,
+        usedLicenses: usedLicenses?.c || 0,
+        pausedLicenses: pausedLicenses?.c || 0,
+        bannedLicenses: bannedLicenses?.c || 0,
         activeSessions: activeSessionsCount?.c || 0,
         requests24h: requests24h?.c || 0,
         webhooksCount: webhooksCount?.c || 0,
-        filesCount: filesCount?.c || 0
+        filesCount: filesCount?.c || 0,
+        eventsToday: todayRow.events,
+        threatsToday: todayRow.threats,
+        usersToday: todayRow.users,
+        keysToday: todayRow.keys,
+        deltas: {
+          events: calcDelta(todayRow.events, yesterdayRow.events),
+          threats: calcDelta(todayRow.threats, yesterdayRow.threats),
+          sessions: (activeSessionsCount?.c || 0) > 0 ? `+${Math.min(100, (activeSessionsCount?.c || 0) * 100)}%` : '0%',
+          users: calcDelta(todayRow.users, yesterdayRow.users),
+          keys: calcDelta(todayRow.keys, yesterdayRow.keys)
+        }
       },
+      series14,
       recentLogs,
       activeSessions,
-      dailyRequests
+      dailyRequests,
+      updatedAt: new Date().toISOString()
     });
   } catch (err) { next(err); }
 });
@@ -219,10 +337,16 @@ router.get('/apps/:appId/licenses', requireOwnedApp, async (req, res, next) => {
 router.post('/apps/:appId/licenses', requireOwnedApp, async (req, res, next) => {
   try {
     const amount = Math.min(Math.max(Number(req.body?.amount || 1), 1), 100);
-    const mask = String(req.body?.mask || 'ADAM-****-****-****').trim();
+    let mask = String(req.body?.mask || 'ADAM-****-****-****').trim();
+    if (!mask) mask = 'ADAM-****-****-****';
+    if (amount > 1 && !mask.includes('*')) {
+      mask = `${mask}-****-****`;
+    }
     const subscription = String(req.body?.subscription || 'default').trim();
     const level = Math.max(Number(req.body?.level || 1), 1);
-    const durationDays = Math.max(Number(req.body?.durationDays ?? 30), 0);
+    const durationSeconds = req.body?.durationSeconds !== undefined
+      ? Math.max(Math.round(Number(req.body.durationSeconds || 0)), 0)
+      : Math.round(Math.max(Number(req.body?.durationDays ?? 30), 0) * 86400);
     const note = String(req.body?.note || '').slice(0, 140);
 
     const limits = CONFIG.PLAN_LIMITS[req.account.plan] || CONFIG.PLAN_LIMITS.tester;
@@ -236,13 +360,13 @@ router.post('/apps/:appId/licenses', requireOwnedApp, async (req, res, next) => 
       let keyVal = generateMaskedKey(mask);
       let tries = 0;
       while ((await queryOne('SELECT id FROM licenses WHERE app_id = $1 AND key_value = $2', [req.appRecord.id, keyVal])) && tries < 5) {
-        keyVal = generateMaskedKey(mask);
+        keyVal = generateMaskedKey(amount > 1 && !mask.includes('*') ? `${mask}-****` : mask);
         tries++;
       }
       const row = await queryOne(
         `INSERT INTO licenses (app_id, key_value, subscription, level, duration_seconds, status, note, created_by)
          VALUES ($1, $2, $3, $4, $5, 'unused', $6, $7) RETURNING *`,
-        [req.appRecord.id, keyVal, subscription, level, Math.round(durationDays * 86400), note, req.account.username]
+        [req.appRecord.id, keyVal, subscription, level, durationSeconds, note, req.account.username]
       );
       created.push(row);
     }
@@ -264,18 +388,39 @@ router.patch('/apps/:appId/licenses/:licenseId', requireOwnedApp, async (req, re
     if (!lic) return res.status(404).json({ error: 'License not found' });
 
     const action = String(req.body?.action || '').trim();
+    const deltaSeconds = req.body?.seconds !== undefined
+      ? Math.max(Number(req.body.seconds || 0), 1)
+      : Math.max(Number(req.body?.days || 30), 1) * 86400;
+
     if (action === 'ban') {
       await query("UPDATE licenses SET status = 'banned' WHERE id = $1", [id]);
     } else if (action === 'unban') {
       await query('UPDATE licenses SET status = $1 WHERE id = $2', [lic.used_by ? 'used' : 'unused', id]);
+    } else if (action === 'pause') {
+      await query("UPDATE licenses SET status = 'paused' WHERE id = $1", [id]);
+    } else if (action === 'unpause') {
+      if (lic.status === 'paused') {
+        await query('UPDATE licenses SET status = $1 WHERE id = $2', [lic.used_by ? 'used' : 'unused', id]);
+      }
     } else if (action === 'extend') {
-      const days = Math.max(Number(req.body?.days || 30), 1);
-      if (lic.status === 'unused') {
-        await query('UPDATE licenses SET duration_seconds = duration_seconds + $1 WHERE id = $2', [days * 86400, id]);
+      if (lic.status === 'unused' || !lic.used_at) {
+        await query('UPDATE licenses SET duration_seconds = duration_seconds + $1 WHERE id = $2', [deltaSeconds, id]);
       } else {
         const base = lic.expires_at ? Math.max(new Date(lic.expires_at).getTime(), Date.now()) : Date.now();
-        const nextIso = new Date(base + days * 86400 * 1000).toISOString();
-        await query("UPDATE licenses SET expires_at = $1, status = 'used' WHERE id = $2", [nextIso, id]);
+        const nextIso = new Date(base + deltaSeconds * 1000).toISOString();
+        const nextStatus = lic.status === 'banned' ? 'banned' : lic.status === 'paused' ? 'paused' : 'used';
+        await query('UPDATE licenses SET expires_at = $1, status = $2 WHERE id = $3', [nextIso, nextStatus, id]);
+      }
+    } else if (action === 'deduct') {
+      if (lic.status === 'unused' || !lic.used_at) {
+        const nextDur = Math.max(0, Number(lic.duration_seconds || 0) - deltaSeconds);
+        await query('UPDATE licenses SET duration_seconds = $1 WHERE id = $2', [nextDur, id]);
+      } else {
+        const base = lic.expires_at ? new Date(lic.expires_at).getTime() : Date.now();
+        const nextMs = Math.max(Date.now(), base - deltaSeconds * 1000);
+        const nextIso = new Date(nextMs).toISOString();
+        const nextStatus = nextMs <= Date.now() && lic.status === 'used' ? 'expired' : lic.status;
+        await query('UPDATE licenses SET expires_at = $1, status = $2 WHERE id = $3', [nextIso, nextStatus, id]);
       }
     }
     res.json({ license: await queryOne('SELECT * FROM licenses WHERE id = $1', [id]) });
@@ -331,6 +476,8 @@ router.post('/apps/:appId/users', requireOwnedApp, async (req, res, next) => {
     const subscription = String(req.body?.subscription || 'default').trim();
     const level = Math.max(Number(req.body?.level || 1), 1);
     const durationDays = Number(req.body?.durationDays ?? 30);
+    const rawExpiresAt = req.body?.expiresAt ? String(req.body.expiresAt).trim() : '';
+    const hwidAffected = req.body?.hwidAffected !== false;
 
     if (!username || username.length < 3) return res.status(400).json({ error: 'Username must be at least 3 characters.' });
     if (password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters.' });
@@ -343,7 +490,16 @@ router.post('/apps/:appId/users', requireOwnedApp, async (req, res, next) => {
       return res.status(409).json({ error: 'Username already exists in this application.' });
     }
 
-    const expiresAt = durationDays > 0 ? new Date(Date.now() + durationDays * 86400 * 1000).toISOString() : null;
+    let expiresAt = null;
+    if (rawExpiresAt) {
+      const parsed = new Date(rawExpiresAt);
+      if (Number.isNaN(parsed.getTime())) {
+        return res.status(400).json({ error: 'Invalid expiration date and time.' });
+      }
+      expiresAt = parsed.toISOString();
+    } else if (durationDays > 0) {
+      expiresAt = new Date(Date.now() + durationDays * 86400 * 1000).toISOString();
+    }
     const hash = bcrypt.hashSync(password, 10);
     const user = await queryOne(
       `INSERT INTO app_users (app_id, username, email, password_hash, subscription, level, expires_at)
@@ -351,7 +507,13 @@ router.post('/apps/:appId/users', requireOwnedApp, async (req, res, next) => {
        RETURNING id, app_id, username, email, hwid, ip, subscription, level, expires_at, banned, ban_reason, last_login, created_at`,
       [req.appRecord.id, username, email, hash, subscription, level, expiresAt]
     );
-    await logEvent(req.appRecord.id, { event: 'user.created', level: 'info', username, message: `Created user via dashboard (${subscription})` });
+    await logEvent(req.appRecord.id, {
+      event: 'user.created',
+      level: 'info',
+      username,
+      message: `Created user via dashboard (${subscription})`,
+      meta: { hwid_affected: hwidAffected, expires_at: expiresAt }
+    });
     res.status(201).json({ user });
   } catch (err) { next(err); }
 });
@@ -409,7 +571,7 @@ router.get('/apps/:appId/subscriptions', requireOwnedApp, async (req, res, next)
   } catch (err) { next(err); }
 });
 
-router.post('/apps/:appId/subscriptions', requireOwnedApp, async (req, res, next) => {
+router.post('/apps/:appId/subscriptions', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     const name = String(req.body?.name || '').trim();
     const level = Math.max(Number(req.body?.level || 1), 1);
@@ -426,7 +588,7 @@ router.post('/apps/:appId/subscriptions', requireOwnedApp, async (req, res, next
   }
 });
 
-router.delete('/apps/:appId/subscriptions/:subId', requireOwnedApp, async (req, res, next) => {
+router.delete('/apps/:appId/subscriptions/:subId', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     await query('DELETE FROM subscriptions WHERE id = $1 AND app_id = $2', [Number(req.params.subId), req.appRecord.id]);
     res.json({ ok: true });
@@ -434,7 +596,7 @@ router.delete('/apps/:appId/subscriptions/:subId', requireOwnedApp, async (req, 
 });
 
 // ================= SESSIONS =================
-router.get('/apps/:appId/sessions', requireOwnedApp, async (req, res, next) => {
+router.get('/apps/:appId/sessions', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     const sessions = await queryAll(
       'SELECT * FROM sessions WHERE app_id = $1 AND expires_at > NOW() ORDER BY id DESC LIMIT 200',
@@ -444,7 +606,7 @@ router.get('/apps/:appId/sessions', requireOwnedApp, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-router.delete('/apps/:appId/sessions/:sessionDbId', requireOwnedApp, async (req, res, next) => {
+router.delete('/apps/:appId/sessions/:sessionDbId', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     const id = Number(req.params.sessionDbId);
     const s = await queryOne('SELECT * FROM sessions WHERE id = $1 AND app_id = $2', [id, req.appRecord.id]);
@@ -456,7 +618,7 @@ router.delete('/apps/:appId/sessions/:sessionDbId', requireOwnedApp, async (req,
   } catch (err) { next(err); }
 });
 
-router.delete('/apps/:appId/sessions', requireOwnedApp, async (req, res, next) => {
+router.delete('/apps/:appId/sessions', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     const info = await query('DELETE FROM sessions WHERE app_id = $1', [req.appRecord.id]);
     await logEvent(req.appRecord.id, { event: 'session.kill_all', level: 'warn', username: req.account.username, message: `Terminated ${info.rowCount} active session(s)` });
@@ -465,14 +627,14 @@ router.delete('/apps/:appId/sessions', requireOwnedApp, async (req, res, next) =
 });
 
 // ================= TOKENS =================
-router.get('/apps/:appId/tokens', requireOwnedApp, async (req, res, next) => {
+router.get('/apps/:appId/tokens', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     const tokens = await queryAll('SELECT * FROM tokens WHERE app_id = $1 ORDER BY id DESC', [req.appRecord.id]);
     res.json({ tokens });
   } catch (err) { next(err); }
 });
 
-router.post('/apps/:appId/tokens', requireOwnedApp, async (req, res, next) => {
+router.post('/apps/:appId/tokens', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     const label = String(req.body?.label || 'Client Access Token').trim().slice(0, 80);
     const username = String(req.body?.username || '').trim();
@@ -490,7 +652,7 @@ router.post('/apps/:appId/tokens', requireOwnedApp, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-router.patch('/apps/:appId/tokens/:tokenId', requireOwnedApp, async (req, res, next) => {
+router.patch('/apps/:appId/tokens/:tokenId', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     const id = Number(req.params.tokenId);
     const revoked = req.body?.revoked ? 1 : 0;
@@ -499,7 +661,7 @@ router.patch('/apps/:appId/tokens/:tokenId', requireOwnedApp, async (req, res, n
   } catch (err) { next(err); }
 });
 
-router.delete('/apps/:appId/tokens/:tokenId', requireOwnedApp, async (req, res, next) => {
+router.delete('/apps/:appId/tokens/:tokenId', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     await query('DELETE FROM tokens WHERE id = $1 AND app_id = $2', [Number(req.params.tokenId), req.appRecord.id]);
     res.json({ ok: true });
@@ -507,7 +669,7 @@ router.delete('/apps/:appId/tokens/:tokenId', requireOwnedApp, async (req, res, 
 });
 
 // ================= VARIABLES =================
-router.get('/apps/:appId/variables', requireOwnedApp, async (req, res, next) => {
+router.get('/apps/:appId/variables', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     const [globalVars, userVars] = await Promise.all([
       queryAll('SELECT * FROM global_vars WHERE app_id = $1 ORDER BY var_key ASC', [req.appRecord.id]),
@@ -517,7 +679,7 @@ router.get('/apps/:appId/variables', requireOwnedApp, async (req, res, next) => 
   } catch (err) { next(err); }
 });
 
-router.post('/apps/:appId/variables', requireOwnedApp, async (req, res, next) => {
+router.post('/apps/:appId/variables', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     const varKey = String(req.body?.var_key || '').trim().slice(0, 80);
     const varValue = String(req.body?.var_value ?? '').slice(0, 4000);
@@ -534,14 +696,14 @@ router.post('/apps/:appId/variables', requireOwnedApp, async (req, res, next) =>
   } catch (err) { next(err); }
 });
 
-router.delete('/apps/:appId/variables/:varId', requireOwnedApp, async (req, res, next) => {
+router.delete('/apps/:appId/variables/:varId', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     await query('DELETE FROM global_vars WHERE id = $1 AND app_id = $2', [Number(req.params.varId), req.appRecord.id]);
     res.json({ ok: true });
   } catch (err) { next(err); }
 });
 
-router.post('/apps/:appId/user-variables', requireOwnedApp, async (req, res, next) => {
+router.post('/apps/:appId/user-variables', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     const username = String(req.body?.username || '').trim();
     const varKey = String(req.body?.var_key || '').trim().slice(0, 80);
@@ -559,7 +721,7 @@ router.post('/apps/:appId/user-variables', requireOwnedApp, async (req, res, nex
   } catch (err) { next(err); }
 });
 
-router.delete('/apps/:appId/user-variables/:varId', requireOwnedApp, async (req, res, next) => {
+router.delete('/apps/:appId/user-variables/:varId', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     await query('DELETE FROM user_vars WHERE id = $1 AND app_id = $2', [Number(req.params.varId), req.appRecord.id]);
     res.json({ ok: true });
@@ -567,14 +729,14 @@ router.delete('/apps/:appId/user-variables/:varId', requireOwnedApp, async (req,
 });
 
 // ================= FILES (Vercel Blob Private Storage) =================
-router.get('/apps/:appId/files', requireOwnedApp, async (req, res, next) => {
+router.get('/apps/:appId/files', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     const files = await queryAll('SELECT * FROM files WHERE app_id = $1 ORDER BY id DESC', [req.appRecord.id]);
     res.json({ files });
   } catch (err) { next(err); }
 });
 
-router.post('/apps/:appId/files', requireOwnedApp, upload.single('file'), async (req, res, next) => {
+router.post('/apps/:appId/files', requireOwnerRole, requireOwnedApp, upload.single('file'), async (req, res, next) => {
   try {
     const fileId = `FILE-${randomToken(4).toUpperCase()}`;
     const authenticated = req.body?.authenticated === 'false' || req.body?.authenticated === false ? 0 : 1;
@@ -609,7 +771,7 @@ router.post('/apps/:appId/files', requireOwnedApp, upload.single('file'), async 
   } catch (err) { return next(err); }
 });
 
-router.get('/apps/:appId/files/:id/download', requireOwnedApp, async (req, res, next) => {
+router.get('/apps/:appId/files/:id/download', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     const f = await queryOne('SELECT * FROM files WHERE id = $1 AND app_id = $2', [Number(req.params.id), req.appRecord.id]);
     if (!f) return res.status(404).json({ error: 'File not found' });
@@ -626,7 +788,7 @@ router.get('/apps/:appId/files/:id/download', requireOwnedApp, async (req, res, 
   } catch (err) { return next(err); }
 });
 
-router.delete('/apps/:appId/files/:id', requireOwnedApp, async (req, res, next) => {
+router.delete('/apps/:appId/files/:id', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     const f = await queryOne('SELECT * FROM files WHERE id = $1 AND app_id = $2', [Number(req.params.id), req.appRecord.id]);
     if (!f) return res.status(404).json({ error: 'File not found' });
@@ -639,7 +801,7 @@ router.delete('/apps/:appId/files/:id', requireOwnedApp, async (req, res, next) 
 });
 
 // ================= WEBHOOKS =================
-router.get('/apps/:appId/webhooks', requireOwnedApp, async (req, res, next) => {
+router.get('/apps/:appId/webhooks', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     const [hooksRaw, deliveries] = await Promise.all([
       queryAll('SELECT * FROM webhooks WHERE app_id = $1 ORDER BY id DESC', [req.appRecord.id]),
@@ -653,7 +815,7 @@ router.get('/apps/:appId/webhooks', requireOwnedApp, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-router.post('/apps/:appId/webhooks', requireOwnedApp, async (req, res, next) => {
+router.post('/apps/:appId/webhooks', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     const name = String(req.body?.name || '').trim().slice(0, 80);
     const url = String(req.body?.url || '').trim();
@@ -670,7 +832,7 @@ router.post('/apps/:appId/webhooks', requireOwnedApp, async (req, res, next) => 
   } catch (err) { next(err); }
 });
 
-router.post('/apps/:appId/webhooks/:webhookId/test', requireOwnedApp, async (req, res, next) => {
+router.post('/apps/:appId/webhooks/:webhookId/test', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     const hookId = Number(req.params.webhookId);
     const results = await dispatchWebhooks(
@@ -684,7 +846,7 @@ router.post('/apps/:appId/webhooks/:webhookId/test', requireOwnedApp, async (req
   } catch (err) { return next(err); }
 });
 
-router.delete('/apps/:appId/webhooks/:webhookId', requireOwnedApp, async (req, res, next) => {
+router.delete('/apps/:appId/webhooks/:webhookId', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     await query('DELETE FROM webhooks WHERE id = $1 AND app_id = $2', [Number(req.params.webhookId), req.appRecord.id]);
     res.json({ ok: true });
@@ -692,14 +854,14 @@ router.delete('/apps/:appId/webhooks/:webhookId', requireOwnedApp, async (req, r
 });
 
 // ================= ACCESS RULES =================
-router.get('/apps/:appId/rules', requireOwnedApp, async (req, res, next) => {
+router.get('/apps/:appId/rules', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     const rules = await queryAll('SELECT * FROM access_rules WHERE app_id = $1 ORDER BY id DESC', [req.appRecord.id]);
     res.json({ rules });
   } catch (err) { next(err); }
 });
 
-router.post('/apps/:appId/rules', requireOwnedApp, async (req, res, next) => {
+router.post('/apps/:appId/rules', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     const ruleType = req.body?.rule_type === 'whitelist' ? 'whitelist' : 'blacklist';
     const matchKind = ['ip', 'hwid', 'asn', 'country'].includes(req.body?.match_kind) ? req.body.match_kind : 'ip';
@@ -718,7 +880,7 @@ router.post('/apps/:appId/rules', requireOwnedApp, async (req, res, next) => {
   }
 });
 
-router.delete('/apps/:appId/rules/:ruleId', requireOwnedApp, async (req, res, next) => {
+router.delete('/apps/:appId/rules/:ruleId', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     await query('DELETE FROM access_rules WHERE id = $1 AND app_id = $2', [Number(req.params.ruleId), req.appRecord.id]);
     res.json({ ok: true });
@@ -726,7 +888,7 @@ router.delete('/apps/:appId/rules/:ruleId', requireOwnedApp, async (req, res, ne
 });
 
 // ================= CHATROOMS =================
-router.get('/apps/:appId/chat', requireOwnedApp, async (req, res, next) => {
+router.get('/apps/:appId/chat', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     const channels = await queryAll('SELECT * FROM chatrooms WHERE app_id = $1 ORDER BY id ASC', [req.appRecord.id]);
     const activeChannel = String(req.query.channel || channels[0]?.name || 'general');
@@ -738,7 +900,7 @@ router.get('/apps/:appId/chat', requireOwnedApp, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-router.post('/apps/:appId/chat/channels', requireOwnedApp, async (req, res, next) => {
+router.post('/apps/:appId/chat/channels', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     const name = String(req.body?.name || '').trim().toLowerCase().replace(/[^a-z0-9-_]/g, '');
     const delaySeconds = Math.max(Number(req.body?.delay_seconds || 3), 0);
@@ -754,7 +916,7 @@ router.post('/apps/:appId/chat/channels', requireOwnedApp, async (req, res, next
   }
 });
 
-router.post('/apps/:appId/chat/messages', requireOwnedApp, async (req, res, next) => {
+router.post('/apps/:appId/chat/messages', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     const channel = String(req.body?.channel || 'general').trim();
     const message = String(req.body?.message || '').trim().slice(0, 500);
@@ -767,7 +929,7 @@ router.post('/apps/:appId/chat/messages', requireOwnedApp, async (req, res, next
   } catch (err) { next(err); }
 });
 
-router.delete('/apps/:appId/chat/messages/:msgId', requireOwnedApp, async (req, res, next) => {
+router.delete('/apps/:appId/chat/messages/:msgId', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     await query('DELETE FROM chat_messages WHERE id = $1 AND app_id = $2', [Number(req.params.msgId), req.appRecord.id]);
     res.json({ ok: true });
@@ -794,14 +956,14 @@ router.delete('/apps/:appId/logs', requireOwnedApp, async (req, res, next) => {
 });
 
 // ================= TEAM =================
-router.get('/apps/:appId/team', requireOwnedApp, async (req, res, next) => {
+router.get('/apps/:appId/team', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     const members = await queryAll('SELECT * FROM team_members WHERE app_id = $1 ORDER BY id DESC', [req.appRecord.id]);
     res.json({ members });
   } catch (err) { next(err); }
 });
 
-router.post('/apps/:appId/team', requireOwnedApp, async (req, res, next) => {
+router.post('/apps/:appId/team', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     const email = String(req.body?.email || '').trim().toLowerCase();
     const displayName = String(req.body?.display_name || '').trim().slice(0, 80);
@@ -821,9 +983,296 @@ router.post('/apps/:appId/team', requireOwnedApp, async (req, res, next) => {
   }
 });
 
-router.delete('/apps/:appId/team/:memberId', requireOwnedApp, async (req, res, next) => {
+router.delete('/apps/:appId/team/:memberId', requireOwnerRole, requireOwnedApp, async (req, res, next) => {
   try {
     await query('DELETE FROM team_members WHERE id = $1 AND app_id = $2', [Number(req.params.memberId), req.appRecord.id]);
+    res.json({ ok: true });
+  } catch (err) { next(err); }
+});
+
+// ================= CLIENT LOGINS (OWNER ONLY) =================
+function requireOwnerRole(req, res, next) {
+  if (req.account.role === 'client') {
+    return res.status(403).json({ error: 'Only owners can manage client logins.' });
+  }
+  return next();
+}
+
+function buildClientAccessGuide({ name, email, username, password, totpSecret }) {
+  const lines = [
+    'ADAM Auth — Client access guide',
+    '=====================================',
+    '',
+    `Name: ${name}`,
+    `Email: ${email}`,
+    'Role: Client',
+    `Username: ${username}`,
+    `Password: ${password}`
+  ];
+  if (totpSecret) {
+    lines.push(`Authenticator Key: ${totpSecret}`);
+  }
+  return lines.join('\n');
+}
+
+async function buildClientTotpPayload(record) {
+  let secret = record.totp_secret || '';
+  if (!secret) {
+    secret = generateBase32Secret(20);
+    await query('UPDATE accounts SET totp_secret = $1, updated_at = NOW() WHERE id = $2', [secret, record.id]);
+  }
+  const accountLabel = record.email || record.username;
+  const otpauthUrl = buildOtpAuthUrl({ issuer: 'ADAM Auth', accountLabel, secret });
+  const qrDataUrl = await QRCode.toDataURL(otpauthUrl, {
+    width: 176,
+    margin: 1,
+    color: { dark: '#000000', light: '#ffffff' }
+  });
+  const nowSec = Math.floor(Date.now() / 1000);
+  return {
+    secret,
+    otpauthUrl,
+    qrDataUrl,
+    currentCode: generateTotpCode(secret),
+    secondsRemaining: 30 - (nowSec % 30)
+  };
+}
+
+router.get('/clients', requireOwnerRole, async (req, res, next) => {
+  try {
+    const rows = await queryAll(
+      `SELECT id, email, username, full_name, role, totp_enabled, disabled, owner_id, created_at
+       FROM accounts
+       WHERE role = 'client' AND (parent_account_id = $1 OR parent_account_id IS NULL)
+       ORDER BY id DESC`,
+      [req.account.id]
+    );
+    const ownerApps = await queryAll('SELECT id, name FROM applications WHERE account_id = $1', [req.account.id]);
+    const ownerAppMap = new Map(ownerApps.map((a) => [a.id, a.name]));
+
+    const clients = [];
+    for (const row of rows) {
+      const access = await queryAll('SELECT app_id FROM client_app_access WHERE account_id = $1 ORDER BY app_id ASC', [row.id]);
+      const appIds = access.map((a) => a.app_id).filter((id) => ownerAppMap.has(id));
+      clients.push({
+        id: row.id,
+        name: row.full_name || row.username,
+        email: row.email,
+        username: row.username,
+        role: row.role,
+        totp_enabled: Boolean(row.totp_enabled),
+        disabled: Boolean(row.disabled),
+        created_at: row.created_at,
+        app_ids: appIds,
+        app_names: appIds.map((id) => ownerAppMap.get(id))
+      });
+    }
+    res.json({ clients });
+  } catch (err) { next(err); }
+});
+
+router.post('/clients', requireOwnerRole, async (req, res, next) => {
+  try {
+    const name = String(req.body?.name || '').trim().slice(0, 80);
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const username = String(req.body?.username || '').trim();
+    const password = String(req.body?.password || '');
+    const rawAppIds = Array.isArray(req.body?.appIds) ? req.body.appIds : [];
+
+    if (!name) return res.status(400).json({ error: 'Client name is required.' });
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ error: 'Please enter a valid email address.' });
+    }
+    if (!username || username.length < 3 || username.length > 32) {
+      return res.status(400).json({ error: 'Username must be between 3 and 32 characters.' });
+    }
+    if (password.length < 6) {
+      return res.status(400).json({ error: 'Password must be at least 6 characters.' });
+    }
+
+    const dupEmail = await queryOne('SELECT id FROM accounts WHERE LOWER(email) = $1', [email]);
+    if (dupEmail) return res.status(409).json({ error: 'An account with that email already exists.' });
+    const dupUser = await queryOne('SELECT id FROM accounts WHERE LOWER(username) = $1', [username.toLowerCase()]);
+    if (dupUser) return res.status(409).json({ error: 'That username is already taken.' });
+
+    const ownerApps = await queryAll('SELECT id, name FROM applications WHERE account_id = $1', [req.account.id]);
+    const validAppIds = new Set(ownerApps.map((a) => a.id));
+    const assignedIds = rawAppIds.map((id) => Number(id)).filter((id) => validAppIds.has(id));
+
+    let ownerId = randomOwnerId(10);
+    while (await queryOne('SELECT id FROM accounts WHERE owner_id = $1', [ownerId])) {
+      ownerId = randomOwnerId(10);
+    }
+
+    const passwordHash = bcrypt.hashSync(password, 10);
+    const totpSecret = generateBase32Secret(20);
+    const created = await queryOne(
+      `INSERT INTO accounts (email, username, full_name, password_hash, role, plan, billing_cycle, owner_id, totp_secret, totp_enabled, disabled, parent_account_id)
+       VALUES ($1, $2, $3, $4, 'client', 'tester', 'yearly', $5, $6, 0, 0, $7)
+       RETURNING id, email, username, full_name, role, totp_secret, totp_enabled, disabled, created_at`,
+      [email, username, name, passwordHash, ownerId, totpSecret, req.account.id]
+    );
+
+    for (const appId of assignedIds) {
+      await query(
+        'INSERT INTO client_app_access (account_id, app_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+        [created.id, appId]
+      );
+    }
+
+    const totp = await buildClientTotpPayload(created);
+    const accessGuide = buildClientAccessGuide({ name, email, username, password, totpSecret: totp.secret });
+    return res.status(201).json({
+      client: {
+        id: created.id,
+        name: created.full_name,
+        email: created.email,
+        username: created.username,
+        role: created.role,
+        totp_enabled: false,
+        disabled: false,
+        created_at: created.created_at,
+        app_ids: assignedIds
+      },
+      totp,
+      accessGuide
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.get('/clients/:clientId/authenticator', requireOwnerRole, async (req, res, next) => {
+  try {
+    const id = Number(req.params.clientId);
+    const client = await queryOne(
+      "SELECT id, email, username, full_name, totp_secret, totp_enabled FROM accounts WHERE id = $1 AND role = 'client' AND (parent_account_id = $2 OR parent_account_id IS NULL)",
+      [id, req.account.id]
+    );
+    if (!client) return res.status(404).json({ error: 'Client account not found.' });
+    const totp = await buildClientTotpPayload(client);
+    return res.json({
+      client: {
+        id: client.id,
+        name: client.full_name || client.username,
+        username: client.username,
+        email: client.email,
+        totp_enabled: Boolean(client.totp_enabled)
+      },
+      totp
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.patch('/clients/:clientId', requireOwnerRole, async (req, res, next) => {
+  try {
+    const id = Number(req.params.clientId);
+    const client = await queryOne(
+      "SELECT * FROM accounts WHERE id = $1 AND role = 'client' AND (parent_account_id = $2 OR parent_account_id IS NULL)",
+      [id, req.account.id]
+    );
+    if (!client) return res.status(404).json({ error: 'Client account not found.' });
+
+    const action = String(req.body?.action || '').trim();
+    if (action === 'update_profile') {
+      const name = String(req.body?.name ?? client.full_name ?? client.username).trim().slice(0, 80);
+      const email = String(req.body?.email ?? client.email).trim().toLowerCase();
+      const username = String(req.body?.username ?? client.username).trim();
+      if (!name) return res.status(400).json({ error: 'Client name is required.' });
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return res.status(400).json({ error: 'Please enter a valid email address.' });
+      }
+      if (!username || username.length < 3 || username.length > 32) {
+        return res.status(400).json({ error: 'Username must be between 3 and 32 characters.' });
+      }
+      const dupEmail = await queryOne('SELECT id FROM accounts WHERE LOWER(email) = $1 AND id <> $2', [email, id]);
+      if (dupEmail) return res.status(409).json({ error: 'Another account already uses that email.' });
+      const dupUser = await queryOne('SELECT id FROM accounts WHERE LOWER(username) = $1 AND id <> $2', [username.toLowerCase(), id]);
+      if (dupUser) return res.status(409).json({ error: 'Another account already uses that username.' });
+
+      await query(
+        'UPDATE accounts SET full_name = $1, email = $2, username = $3, updated_at = NOW() WHERE id = $4',
+        [name, email, username, id]
+      );
+
+      let assignedIds = null;
+      if (Array.isArray(req.body?.appIds)) {
+        const ownerApps = await queryAll('SELECT id FROM applications WHERE account_id = $1', [req.account.id]);
+        const validIds = new Set(ownerApps.map((a) => a.id));
+        assignedIds = req.body.appIds.map((x) => Number(x)).filter((x) => validIds.has(x));
+        await query('DELETE FROM client_app_access WHERE account_id = $1', [id]);
+        for (const appId of assignedIds) {
+          await query(
+            'INSERT INTO client_app_access (account_id, app_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+            [id, appId]
+          );
+        }
+      }
+      return res.json({
+        ok: true,
+        client: { id, name, email, username, app_ids: assignedIds },
+        message: `Updated client "${username}".`
+      });
+    }
+    if (action === 'reset_2fa') {
+      const nextSecret = generateBase32Secret(20);
+      await query('UPDATE accounts SET totp_secret = $1, totp_enabled = 0, updated_at = NOW() WHERE id = $2', [nextSecret, id]);
+      const totp = await buildClientTotpPayload({ ...client, totp_secret: nextSecret });
+      return res.json({
+        ok: true,
+        totp,
+        message: 'Two-factor authentication reset with a new Google Authenticator key.'
+      });
+    }
+    if (action === 'toggle_disable') {
+      const nextDisabled = client.disabled ? 0 : 1;
+      await query('UPDATE accounts SET disabled = $1, updated_at = NOW() WHERE id = $2', [nextDisabled, id]);
+      return res.json({ ok: true, disabled: Boolean(nextDisabled) });
+    }
+    if (action === 'update_apps') {
+      const ownerApps = await queryAll('SELECT id FROM applications WHERE account_id = $1', [req.account.id]);
+      const validIds = new Set(ownerApps.map((a) => a.id));
+      const desired = (Array.isArray(req.body?.appIds) ? req.body.appIds : [])
+        .map((x) => Number(x))
+        .filter((x) => validIds.has(x));
+      await query('DELETE FROM client_app_access WHERE account_id = $1', [id]);
+      for (const appId of desired) {
+        await query(
+          'INSERT INTO client_app_access (account_id, app_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+          [id, appId]
+        );
+      }
+      return res.json({ ok: true, app_ids: desired });
+    }
+    if (action === 'reset_password') {
+      const password = String(req.body?.password || '');
+      if (password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters.' });
+      const hash = bcrypt.hashSync(password, 10);
+      await query('UPDATE accounts SET password_hash = $1, updated_at = NOW() WHERE id = $2', [hash, id]);
+      const accessGuide = buildClientAccessGuide({
+        name: client.full_name || client.username,
+        email: client.email,
+        username: client.username,
+        password
+      });
+      return res.json({ ok: true, accessGuide });
+    }
+    return res.status(400).json({ error: 'Unknown action.' });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+router.delete('/clients/:clientId', requireOwnerRole, async (req, res, next) => {
+  try {
+    const id = Number(req.params.clientId);
+    const info = await query(
+      "DELETE FROM accounts WHERE id = $1 AND role = 'client' AND (parent_account_id = $2 OR parent_account_id IS NULL)",
+      [id, req.account.id]
+    );
+    if (info.rowCount === 0) return res.status(404).json({ error: 'Client account not found.' });
     res.json({ ok: true });
   } catch (err) { next(err); }
 });
