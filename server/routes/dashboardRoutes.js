@@ -76,10 +76,15 @@ router.post('/apps', requireOwnerRole, async (req, res, next) => {
     const dup = await queryOne('SELECT id FROM applications WHERE owner_id = $1 AND name = $2', [req.account.owner_id, name]);
     if (dup) return res.status(409).json({ error: 'You already have an application with that name.' });
 
+    let appUid = `APP-${randomOwnerId(10)}`;
+    while (await queryOne('SELECT id FROM applications WHERE app_uid = $1', [appUid])) {
+      appUid = `APP-${randomOwnerId(10)}`;
+    }
+
     const app = await queryOne(
-      `INSERT INTO applications (account_id, name, owner_id, secret, seller_key, version, hwid_lock)
-       VALUES ($1, $2, $3, $4, $5, $6, 1) RETURNING *`,
-      [req.account.id, name, req.account.owner_id, randomSecret(), `ac_sell_${randomToken(18)}`, version]
+      `INSERT INTO applications (account_id, app_uid, name, owner_id, secret, seller_key, version, hwid_lock)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 1) RETURNING *`,
+      [req.account.id, appUid, name, req.account.owner_id, randomSecret(), `ac_sell_${randomToken(18)}`, version]
     );
     await query('INSERT INTO subscriptions (app_id, name, level, description) VALUES ($1, $2, 1, $3)', [app.id, 'default', 'Default access tier']);
     await query('INSERT INTO chatrooms (app_id, name, delay_seconds) VALUES ($1, $2, 3)', [app.id, 'general']);

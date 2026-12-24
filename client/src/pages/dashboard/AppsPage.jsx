@@ -134,6 +134,7 @@ export default function AppsPage() {
             <thead>
               <tr>
                 <th>Application</th>
+                <th>Application ID</th>
                 <th>Keys</th>
                 <th>Users</th>
                 <th>Status</th>
@@ -145,7 +146,7 @@ export default function AppsPage() {
             <tbody>
               {apps.length === 0 && (
                 <tr>
-                  <td colSpan={7} style={{ color: '#71717a' }}>No applications yet. Click &ldquo;Create Application&rdquo; to start.</td>
+                  <td colSpan={8} style={{ color: '#71717a' }}>No applications yet. Click &ldquo;Create Application&rdquo; to start.</td>
                 </tr>
               )}
               {apps.map((a, idx) => {
@@ -183,6 +184,22 @@ export default function AppsPage() {
                             {a.license_count} keys · {a.user_count} users
                           </div>
                         </div>
+                      </div>
+                    </td>
+                    <td onClick={(e) => e.stopPropagation()}>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <code className="xa-mono" style={{ fontSize: 11.5, color: '#93c5fd' }}>{a.app_uid || '—'}</code>
+                        {a.app_uid && (
+                          <button
+                            type="button"
+                            className="xa-tbtn xa-tbtn--xs"
+                            style={{ height: 22, padding: '0 6px' }}
+                            onClick={() => copy(a.app_uid, 'application ID')}
+                            title="Copy Application ID"
+                          >
+                            <Copy size={10} />
+                          </button>
+                        )}
                       </div>
                     </td>
                     <td>
@@ -243,6 +260,7 @@ export default function AppsPage() {
           <section className="xa-card" style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 14 }}>
             <h2 className="xa-card-title">Credentials · {activeApp.name}</h2>
             <CredRow label="Application Name" value={activeApp.name} onCopy={() => copy(activeApp.name, 'app name')} />
+            <CredRow label="Application ID" value={activeApp.app_uid || '—'} onCopy={() => copy(activeApp.app_uid, 'application ID')} />
             <CredRow label="Owner ID (public)" value={activeApp.owner_id} onCopy={() => copy(activeApp.owner_id, 'owner ID')} />
             <CredRow
               label="App Secret (server-only)"

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import { Pool } from '@neondatabase/serverless';
 import { attachDatabasePool } from '@vercel/functions';
@@ -176,6 +177,7 @@ const SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS applications (
     id SERIAL PRIMARY KEY,
     account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    app_uid TEXT NOT NULL DEFAULT '',
     name TEXT NOT NULL,
     owner_id TEXT NOT NULL,
     secret TEXT NOT NULL,
@@ -424,6 +426,8 @@ async function ensureAccountMigrations() {
     ['disabled', 'INTEGER NOT NULL DEFAULT 0'],
     ['parent_account_id', 'INTEGER']
   ];
+  const makeAppUid = () => `APP-${crypto.randomBytes(5).toString('hex').toUpperCase()}`;
+
   if (isUsingLocalSqlite()) {
     const db = getSqliteDb();
     const existing = db.prepare('PRAGMA table_info(accounts)').all().map((r) => r.name);
@@ -431,6 +435,18 @@ async function ensureAccountMigrations() {
       if (!existing.includes(col)) {
         db.exec(`ALTER TABLE accounts ADD COLUMN ${col} ${def};`);
       }
+    }
+    const appCols = db.prepare('PRAGMA table_info(applications)').all().map((r) => r.name);
+    if (!appCols.includes('app_uid')) {
+      db.exec("ALTER TABLE applications ADD COLUMN app_uid TEXT NOT NULL DEFAULT '';");
+    }
+    const missingApps = db.prepare("SELECT id FROM applications WHERE app_uid IS NULL OR app_uid = ''").all();
+    for (const row of missingApps) {
+      let uid = makeAppUid();
+      while (db.prepare('SELECT id FROM applications WHERE app_uid = ?').get(uid)) {
+        uid = makeAppUid();
+      }
+      db.prepare('UPDATE applications SET app_uid = ? WHERE id = ?').run(uid, row.id);
     }
     const licCols = db.prepare('PRAGMA table_info(licenses)').all().map((r) => r.name);
     if (!licCols.includes('created_by_account_id')) {
@@ -452,6 +468,15 @@ async function ensureAccountMigrations() {
   } else {
     for (const [col, def] of newCols) {
       await query(`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS ${col} ${def}`);
+    }
+    await query("ALTER TABLE applications ADD COLUMN IF NOT EXISTS app_uid TEXT NOT NULL DEFAULT ''");
+    const missingApps = await queryAll("SELECT id FROM applications WHERE app_uid IS NULL OR app_uid = ''");
+    for (const row of missingApps) {
+      let uid = makeAppUid();
+      while (await queryOne('SELECT id FROM applications WHERE app_uid = $1', [uid])) {
+        uid = makeAppUid();
+      }
+      await query('UPDATE applications SET app_uid = $1 WHERE id = $2', [uid, row.id]);
     }
     await query('ALTER TABLE licenses ADD COLUMN IF NOT EXISTS created_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL');
     await query('ALTER TABLE team_members ADD COLUMN IF NOT EXISTS member_account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE');

@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { Camera, Check } from 'lucide-react';
+import { Camera, Check, Copy } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { PageBreadcrumb } from '../../components/DashboardLayout';
 import { AdamAuthMark } from '../../components/BrandMark';
@@ -14,16 +14,24 @@ const PLAN_CARDS = [
 const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
 
 export default function SettingsPage() {
-  const { account, activeApp, setAccount, setPlanLimits } = useAuth();
+  const { account, apps, activeApp, setAccount, setPlanLimits } = useAuth();
   const isClient = account?.role === 'client';
   const [displayName, setDisplayName] = useState(account?.full_name || account?.username || '');
   const [avatarUrl, setAvatarUrl] = useState(account?.avatar_url || '');
   const [billingCycle, setBillingCycle] = useState(account?.billing_cycle || 'yearly');
   const [pw, setPw] = useState({ currentPassword: '', newPassword: '' });
   const [saving, setSaving] = useState(false);
+  const [copiedId, setCopiedId] = useState('');
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
   const fileInputRef = useRef(null);
+
+  const copyValue = (val, key) => {
+    if (!val) return;
+    navigator.clipboard?.writeText(val).catch(() => {});
+    setCopiedId(key);
+    setTimeout(() => setCopiedId(''), 1400);
+  };
 
   const persistProfile = async (nextName, nextAvatar) => {
     setErr('');
@@ -192,6 +200,30 @@ export default function SettingsPage() {
               </div>
 
               <div>
+                <label className="xa-lbl" htmlFor="acct-app-id">Application ID</label>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    id="acct-app-id"
+                    className="xa-input xa-mono"
+                    disabled
+                    value={activeApp?.app_uid || 'No application assigned'}
+                    style={{ opacity: 0.9, cursor: 'not-allowed' }}
+                  />
+                  {activeApp?.app_uid && (
+                    <button
+                      type="button"
+                      className="xa-tbtn xa-tbtn--sm"
+                      style={{ height: 38, padding: '0 10px', flexShrink: 0 }}
+                      onClick={() => copyValue(activeApp.app_uid, 'active-app-id')}
+                      title="Copy Application ID"
+                    >
+                      {copiedId === 'active-app-id' ? <Check size={13} /> : <Copy size={13} />}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div>
                 <label className="xa-lbl" htmlFor="acct-sub-exp">Subscription expires</label>
                 <input
                   id="acct-sub-exp"
@@ -202,6 +234,60 @@ export default function SettingsPage() {
                 />
               </div>
             </div>
+
+            {/* Per-Application ID List (all apps for clients & admins) */}
+            {apps.length > 0 && (
+              <div
+                style={{
+                  marginTop: 6,
+                  padding: '12px 14px',
+                  borderRadius: 10,
+                  border: '1px solid rgba(255,255,255,0.08)',
+                  background: 'rgba(255,255,255,0.02)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8
+                }}
+              >
+                <div style={{ fontSize: 11, fontWeight: 600, letterSpacing: '0.06em', textTransform: 'uppercase', color: '#8f8f97' }}>
+                  Application IDs ({apps.length})
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {apps.map((a) => (
+                    <div
+                      key={a.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                        flexWrap: 'wrap',
+                        padding: '7px 10px',
+                        borderRadius: 8,
+                        background: activeApp?.id === a.id ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.3)',
+                        border: `1px solid ${activeApp?.id === a.id ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.06)'}`
+                      }}
+                    >
+                      <span style={{ fontSize: 13, fontWeight: 600, color: '#fafafa' }}>{a.name}</span>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                        <code className="xa-mono" style={{ fontSize: 12, color: '#93c5fd' }}>{a.app_uid || '—'}</code>
+                        {a.app_uid && (
+                          <button
+                            type="button"
+                            className="xa-tbtn xa-tbtn--xs"
+                            style={{ height: 24, padding: '0 7px' }}
+                            onClick={() => copyValue(a.app_uid, `app-${a.id}`)}
+                            title={`Copy ID for ${a.name}`}
+                          >
+                            {copiedId === `app-${a.id}` ? <Check size={11} /> : <Copy size={11} />}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </form>
