@@ -220,6 +220,7 @@ const SCHEMA_SQL = `
     expires_at TIMESTAMPTZ,
     note TEXT NOT NULL DEFAULT '',
     created_by TEXT NOT NULL DEFAULT 'dashboard',
+    created_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE(app_id, key_value)
   );
@@ -375,6 +376,7 @@ const SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS team_members (
     id SERIAL PRIMARY KEY,
     app_id INTEGER NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+    member_account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE,
     email TEXT NOT NULL,
     display_name TEXT NOT NULL,
     role TEXT NOT NULL CHECK(role IN ('manager','reseller')),
@@ -430,6 +432,14 @@ async function ensureAccountMigrations() {
         db.exec(`ALTER TABLE accounts ADD COLUMN ${col} ${def};`);
       }
     }
+    const licCols = db.prepare('PRAGMA table_info(licenses)').all().map((r) => r.name);
+    if (!licCols.includes('created_by_account_id')) {
+      db.exec('ALTER TABLE licenses ADD COLUMN created_by_account_id INTEGER;');
+    }
+    const tmCols = db.prepare('PRAGMA table_info(team_members)').all().map((r) => r.name);
+    if (!tmCols.includes('member_account_id')) {
+      db.exec('ALTER TABLE team_members ADD COLUMN member_account_id INTEGER;');
+    }
     db.exec(
       `CREATE TABLE IF NOT EXISTS client_app_access (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -443,6 +453,8 @@ async function ensureAccountMigrations() {
     for (const [col, def] of newCols) {
       await query(`ALTER TABLE accounts ADD COLUMN IF NOT EXISTS ${col} ${def}`);
     }
+    await query('ALTER TABLE licenses ADD COLUMN IF NOT EXISTS created_by_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL');
+    await query('ALTER TABLE team_members ADD COLUMN IF NOT EXISTS member_account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE');
     await query(
       `CREATE TABLE IF NOT EXISTS client_app_access (
         id SERIAL PRIMARY KEY,

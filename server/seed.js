@@ -127,6 +127,82 @@ export async function ensureDatabaseReady() {
   return _seedPromise;
 }
 
+async function ensureDemoTeamAccounts() {
+  const owner = await queryOne("SELECT id, owner_id FROM accounts WHERE LOWER(email) = 'demo@adamcorp.dev'");
+  if (!owner) return;
+
+  const demoApp = await queryOne(
+    "SELECT id FROM applications WHERE account_id = $1 AND name = 'AdamGuard Desktop'",
+    [owner.id]
+  );
+  if (!demoApp) return;
+
+  const demoTeam = [
+    {
+      email: 'ops@adamcorp.dev',
+      username: 'priya.manager',
+      display_name: 'Priya Nair',
+      role: 'manager',
+      password: 'Manager2026!',
+      ownerId: 'TMOPS9X4K2',
+      key_quota: 500,
+      keys_used: 42
+    },
+    {
+      email: 'reseller@adamcorp.dev',
+      username: 'northstar.reseller',
+      display_name: 'Northstar Digital',
+      role: 'reseller',
+      password: 'Reseller2026!',
+      ownerId: 'TMRSL7P2M8',
+      key_quota: 250,
+      keys_used: 88
+    }
+  ];
+
+  for (const member of demoTeam) {
+    let acc = await queryOne('SELECT id FROM accounts WHERE LOWER(email) = $1', [member.email]);
+    if (!acc) {
+      const hash = bcrypt.hashSync(member.password, 10);
+      acc = await queryOne(
+        `INSERT INTO accounts (email, username, password_hash, role, plan, billing_cycle, owner_id, parent_account_id)
+         VALUES ($1, $2, $3, $4, 'tester', 'yearly', $5, $6)
+         ON CONFLICT DO NOTHING
+         RETURNING id`,
+        [member.email, member.username, hash, member.role, member.ownerId, owner.id]
+      );
+      if (!acc) acc = await queryOne('SELECT id FROM accounts WHERE LOWER(email) = $1', [member.email]);
+    }
+
+    const existingRow = await queryOne(
+      'SELECT id, member_account_id FROM team_members WHERE app_id = $1 AND LOWER(email) = $2',
+      [demoApp.id, member.email]
+    );
+    if (!existingRow) {
+      await query(
+        `INSERT INTO team_members (app_id, member_account_id, email, display_name, role, key_quota, keys_used, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'active')
+         ON CONFLICT (app_id, email) DO NOTHING`,
+        [demoApp.id, acc.id, member.email, member.display_name, member.role, member.key_quota, member.keys_used]
+      );
+    } else if (!existingRow.member_account_id) {
+      await query(
+        'UPDATE team_members SET member_account_id = $1 WHERE id = $2',
+        [acc.id, existingRow.id]
+      );
+    }
+
+    if (member.role === 'reseller') {
+      await query(
+        `UPDATE licenses
+         SET created_by_account_id = $1
+         WHERE app_id = $2 AND created_by = $3 AND created_by_account_id IS NULL`,
+        [acc.id, demoApp.id, member.email]
+      );
+    }
+  }
+}
+
 export async function seedDatabase() {
   // Always ensure blog posts exist
   const postCountRow = await queryOne('SELECT COUNT(*)::int AS c FROM blog_posts');
@@ -143,7 +219,10 @@ export async function seedDatabase() {
 
   // Only seed demo account & sample app on fresh DB
   const accCountRow = await queryOne('SELECT COUNT(*)::int AS c FROM accounts');
-  if ((accCountRow?.c || 0) > 0) return;
+  if ((accCountRow?.c || 0) > 0) {
+    await ensureDemoTeamAccounts();
+    return;
+  }
 
   const ownerId = 'ADAM9X4K2P';
   const passwordHash = bcrypt.hashSync('AdamCorp@1290', 10);
@@ -288,9 +367,8 @@ export async function seedDatabase() {
   await query('INSERT INTO chat_messages (app_id, channel, author, message, is_admin, created_at) VALUES ($1, $2, $3, $4, $5, $6)', [appId, 'general', 'admin', 'Right here. API latency is holding steady under 24ms.', 1, addDaysIso(-0.07)]);
   await query('INSERT INTO chat_messages (app_id, channel, author, message, is_admin, created_at) VALUES ($1, $2, $3, $4, $5, $6)', [appId, 'announcements', 'admin', 'Scheduled key rotation window completed with zero downtime.', 1, addDaysIso(-0.5)]);
 
-  // Team
-  await query('INSERT INTO team_members (app_id, email, display_name, role, key_quota, keys_used, status) VALUES ($1, $2, $3, $4, $5, $6, $7)', [appId, 'ops@adamcorp.dev', 'Priya Nair', 'manager', 500, 42, 'active']);
-  await query('INSERT INTO team_members (app_id, email, display_name, role, key_quota, keys_used, status) VALUES ($1, $2, $3, $4, $5, $6, $7)', [appId, 'reseller@adamcorp.dev', 'Northstar Digital', 'reseller', 250, 88, 'active']);
+  // Team + real team login accounts
+  await ensureDemoTeamAccounts();
 
   // Logs
   const logRows = [
