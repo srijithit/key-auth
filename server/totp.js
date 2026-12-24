@@ -70,9 +70,23 @@ export function verifyTotpCode(secret, code, { window = 1, stepSeconds = 30, dig
 }
 
 export function formatTotpAccountLabel(record) {
+  return buildTotpParams(record).accountLabel;
+}
+
+export function buildTotpParams(record) {
+  if (record?.role === 'client') {
+    const email = String(record?.email || record?.username || 'client').trim();
+    return {
+      issuer: 'ADAM Auth',
+      accountLabel: `ADAM Auth: ${email}`
+    };
+  }
   const name = String(record?.full_name || record?.name || record?.username || record?.email || 'ADAM Auth').trim();
-  if (/key\s*auth$/i.test(name)) return name;
-  return `${name} Key Auth`;
+  const label = /key\s*auth$/i.test(name) ? name : `${name} Key Auth`;
+  return {
+    issuer: label,
+    accountLabel: label
+  };
 }
 
 export function buildOtpAuthUrl({ issuer, accountLabel = 'ADAM Auth Key Auth', secret }) {

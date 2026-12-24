@@ -14,7 +14,7 @@ import {
   randomToken,
   safeCsvCell
 } from '../cryptoUtils.js';
-import { buildOtpAuthUrl, formatTotpAccountLabel, generateBase32Secret, generateTotpCode } from '../totp.js';
+import { buildOtpAuthUrl, buildTotpParams, generateBase32Secret, generateTotpCode } from '../totp.js';
 import QRCode from 'qrcode';
 import { requireAuth, requireOwnedApp } from '../auth.js';
 import { dispatchWebhooks } from '../webhooks.js';
@@ -1021,8 +1021,8 @@ async function buildClientTotpPayload(record) {
     secret = generateBase32Secret(20);
     await query('UPDATE accounts SET totp_secret = $1, updated_at = NOW() WHERE id = $2', [secret, record.id]);
   }
-  const accountLabel = formatTotpAccountLabel(record);
-  const otpauthUrl = buildOtpAuthUrl({ issuer: accountLabel, accountLabel, secret });
+  const { issuer, accountLabel } = buildTotpParams({ ...record, role: 'client' });
+  const otpauthUrl = buildOtpAuthUrl({ issuer, accountLabel, secret });
   const qrDataUrl = await QRCode.toDataURL(otpauthUrl, {
     width: 176,
     margin: 1,

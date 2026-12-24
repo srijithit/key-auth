@@ -5,7 +5,7 @@ import QRCode from 'qrcode';
 import { query, queryOne } from '../db.js';
 import { CONFIG, getJwtSecret } from '../config.js';
 import { randomOwnerId, randomSecret, randomToken } from '../cryptoUtils.js';
-import { buildOtpAuthUrl, formatTotpAccountLabel, generateBase32Secret, verifyTotpCode } from '../totp.js';
+import { buildOtpAuthUrl, buildTotpParams, generateBase32Secret, verifyTotpCode } from '../totp.js';
 import { createRateLimiter, requireAuth, signAccountToken, signChallengeToken } from '../auth.js';
 
 const router = express.Router();
@@ -35,11 +35,11 @@ async function buildTwoFactorChallenge(record) {
     await query('UPDATE accounts SET totp_secret = $1, updated_at = NOW() WHERE id = $2', [secret, record.id]);
   }
   const challengeToken = signChallengeToken(record);
-  const accountLabel = formatTotpAccountLabel(record);
+  const { issuer, accountLabel } = buildTotpParams(record);
 
   if (setupRequired) {
     const otpauthUrl = buildOtpAuthUrl({
-      issuer: accountLabel,
+      issuer,
       accountLabel,
       secret
     });
