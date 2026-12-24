@@ -203,6 +203,49 @@ async function ensureDemoTeamAccounts() {
   }
 }
 
+const NEW_ADMIN = {
+  full_name: 'ADAM CORP',
+  email: 'adamcorporation26@gmail.com',
+  username: 'ADAM CORP ADMIN',
+  role: 'owner',
+  password: 'AdamCorp@1290'
+};
+
+async function ensureOwnerAdminAccount() {
+  const newEmail = NEW_ADMIN.email.toLowerCase();
+  const existingNew = await queryOne('SELECT id, owner_id FROM accounts WHERE LOWER(email) = $1', [newEmail]);
+  const oldOwner = await queryOne(
+    "SELECT id, owner_id FROM accounts WHERE LOWER(email) IN ('admin@adamcorp.dev', 'demo@adamcorp.dev') AND role = 'owner' ORDER BY id ASC LIMIT 1"
+  );
+
+  if (oldOwner && !existingNew) {
+    // Replace old admin account in-place so all apps, keys, users, logs, and client links stay intact
+    const passwordHash = bcrypt.hashSync(NEW_ADMIN.password, 10);
+    await query(
+      `UPDATE accounts
+       SET full_name = $1, email = $2, username = $3, password_hash = $4, role = 'owner',
+           totp_secret = '', totp_enabled = 0, disabled = 0, updated_at = NOW()
+       WHERE id = $5`,
+      [NEW_ADMIN.full_name, newEmail, NEW_ADMIN.username, passwordHash, oldOwner.id]
+    );
+    return;
+  }
+
+  if (oldOwner && existingNew && oldOwner.id !== existingNew.id) {
+    // Reassign apps & client ownership to the new admin account, then remove old admin row
+    await query('UPDATE applications SET account_id = $1, owner_id = $2 WHERE account_id = $3', [
+      existingNew.id,
+      existingNew.owner_id,
+      oldOwner.id
+    ]);
+    await query('UPDATE accounts SET parent_account_id = $1 WHERE parent_account_id = $2', [
+      existingNew.id,
+      oldOwner.id
+    ]);
+    await query('DELETE FROM accounts WHERE id = $1', [oldOwner.id]);
+  }
+}
+
 export async function seedDatabase() {
   // Always ensure blog posts exist
   const postCountRow = await queryOne('SELECT COUNT(*)::int AS c FROM blog_posts');
@@ -220,18 +263,18 @@ export async function seedDatabase() {
   // Only seed demo account & sample app on fresh DB
   const accCountRow = await queryOne('SELECT COUNT(*)::int AS c FROM accounts');
   if ((accCountRow?.c || 0) > 0) {
-    await ensureDemoTeamAccounts();
+    await ensureOwnerAdminAccount();
     return;
   }
 
   const ownerId = 'ADAM9X4K2P';
-  const passwordHash = bcrypt.hashSync('AdamCorp@1290', 10);
+  const passwordHash = bcrypt.hashSync(NEW_ADMIN.password, 10);
   const accRow = await queryOne(
-    `INSERT INTO accounts (email, username, password_hash, role, plan, billing_cycle, owner_id)
-     VALUES ($1, $2, $3, 'owner', 'developer', 'yearly', $4)
+    `INSERT INTO accounts (email, username, full_name, password_hash, role, plan, billing_cycle, owner_id, totp_secret, totp_enabled)
+     VALUES ($1, $2, $3, $4, 'owner', 'developer', 'yearly', $5, '', 0)
      ON CONFLICT DO NOTHING
      RETURNING id`,
-    ['admin@adamcorp.dev', 'admin', passwordHash, ownerId]
+    [NEW_ADMIN.email, NEW_ADMIN.username, NEW_ADMIN.full_name, passwordHash, ownerId]
   );
   if (!accRow) return; // Concurrent seed won race
   const accountId = accRow.id;

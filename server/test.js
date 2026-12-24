@@ -17,7 +17,7 @@ test('demo login, license generation, full v1.3 lifecycle, and cleanup', async (
   const loginRes = await fetch(`${BASE}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email: 'admin', password: 'AdamCorp@1290' })
+    body: JSON.stringify({ email: 'adamcorporation26@gmail.com', password: 'AdamCorp@1290' })
   });
   assert.equal(loginRes.status, 200);
   const { token, account } = await loginRes.json();

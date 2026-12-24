@@ -21,7 +21,7 @@ npm run dev
 
 - Web UI: `http://localhost:5174`
 - Express API: `http://localhost:4100`
-- Seeded admin account: `admin` / `AdamCorp@1290` (`admin@adamcorp.dev`)
+- Seeded owner account: `ADAM CORP ADMIN` / `AdamCorp@1290` (`adamcorporation26@gmail.com`)
 
 ## Deploy to Vercel
 
