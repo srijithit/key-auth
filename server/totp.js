@@ -69,8 +69,16 @@ export function verifyTotpCode(secret, code, { window = 1, stepSeconds = 30, dig
   return false;
 }
 
-export function buildOtpAuthUrl({ issuer = 'ADAM Auth', accountLabel = 'user', secret }) {
-  const encIssuer = encodeURIComponent(issuer);
-  const encLabel = encodeURIComponent(`${issuer}:${accountLabel}`);
+export function formatTotpAccountLabel(record) {
+  const name = String(record?.full_name || record?.name || record?.username || record?.email || 'ADAM Auth').trim();
+  if (/key\s*auth$/i.test(name)) return name;
+  return `${name} Key Auth`;
+}
+
+export function buildOtpAuthUrl({ issuer, accountLabel = 'ADAM Auth Key Auth', secret }) {
+  const label = String(accountLabel || issuer || 'ADAM Auth Key Auth').trim();
+  const finalIssuer = String(issuer || label).trim();
+  const encIssuer = encodeURIComponent(finalIssuer);
+  const encLabel = encodeURIComponent(label);
   return `otpauth://totp/${encLabel}?secret=${encodeURIComponent(secret)}&issuer=${encIssuer}&algorithm=SHA1&digits=6&period=30`;
 }
